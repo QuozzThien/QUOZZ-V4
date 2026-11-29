@@ -200,7 +200,10 @@
       if (r.type === 'sa' || r.answers) {
         const ans = (r.answers || [].concat(r.a == null ? [] : r.a)).map(fixT).filter(Boolean);
         // đáp án điền số: chỉ lấy phần số (bỏ đơn vị và các mảnh công thức còn sót)
-        const num = ans.length ? (ans[0].match(/^[\d.,]+/) || [ans[0]])[0] : '';
+        let num = ans.length ? (ans[0].match(/^[\d.,]+/) || [ans[0]])[0] : '';
+        const rep0 = /^(\d+[.,]\d+)\1+$/.exec(num) || /^(\d{2,})\1{2,}$/.exec(num);   // "878787" → "87", "2,22,2" → "2,2"
+        if (rep0) num = rep0[1];
+        if (num.replace(/\D/g, '').length > 7) num = '';   // quá dài: nghi hỏng, bỏ để trích xuất lại
         if (num) out.push({ type: 'sa', q: fixT(r.q), ans: [num], parts: [fixT(r.q)] }); else canonBad++;
         continue;
       }
@@ -308,6 +311,29 @@
     return acc;
   }
 
+  // ---- Khớp dự phòng không phụ thuộc khoảng trắng: so các đoạn 6 ký tự của chữ đã nén ("105" = "10 5", "mol.K" = "m o l . K") ----
+  const SH = 6;
+  const compactOf2 = t => norm(t).replace(/[^a-z0-9]/g, '');
+  const shingleSet = str => { const o = new Set(); for (let i = 0; i + SH <= str.length; i++) o.add(str.slice(i, i + SH)); return o; };
+  function compactRank(text) {
+    const page = shingleSet(compactOf2(text)), out = [];
+    BK.forEach((it, i) => {
+      if (!it._sh) it._sh = it.parts.map(p => [...shingleSet(compactOf2(p))]);
+      let tot = 0, hit = 0;
+      for (const arr of it._sh) for (const g of arr) { tot++; if (page.has(g)) hit++; }
+      if (tot >= 12) out.push({ i, c: hit / tot });
+    });
+    out.sort((a, b) => b.c - a.c);
+    return out;
+  }
+  function decideCompact(text) {
+    const r = compactRank(text);
+    if (!r.length || r[0].c < 0.9) return [];
+    const a = r[0], b = r[1];
+    if (b && a.c - b.c < 0.05 && answerSig(BK[a.i]) !== answerSig(BK[b.i])) return [];
+    return [a.i];
+  }
+
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
@@ -319,6 +345,30 @@
   const SPD_DEF = { mult: 1, pick: 400, tf: 600, next: 500, net: 8 };
   const SPD = Object.assign({}, SPD_DEF, store.get('apa_speed', {}));
   const sp = ms => Math.max(60, ms / (SPD.mult > 0 ? SPD.mult : 1));
+
+  // ---- Khoá Auto: phải nhập key mới dùng được Auto (mã băm SHA-256, không lưu key dạng chữ) ----
+  // Lưu ý: đây là khoá phía trình duyệt; code công khai nên chỉ dùng để chặn dùng nhầm, không phải bảo mật tuyệt đối.
+  const AUTO_KEY = { HASH: '8064c36ee5676fc640b8e72314052ef83237b4b8121463854e52f882b7093be5', SALT: 'azota-auto/v1' };
+  let autoUnlocked = !!AUTO_KEY.HASH && store.get('apa_key_h', '') === AUTO_KEY.HASH;
+  let keyFails = 0, keyWait = 0;
+  async function keyHash(k) {
+    const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(AUTO_KEY.SALT + '|' + k));
+    return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+  }
+  async function tryAutoKey(input) {
+    if (Date.now() < keyWait) return 'wait';
+    if (!(window.crypto && crypto.subtle)) return 'nocrypto';
+    let h; try { h = await keyHash(String(input || '').trim()); } catch (_) { return 'nocrypto'; }
+    if (AUTO_KEY.HASH && h === AUTO_KEY.HASH) { autoUnlocked = true; store.set('apa_key_h', h); keyFails = 0; return 'ok'; }
+    if (++keyFails >= 5) { keyWait = Date.now() + 30000; keyFails = 0; return 'locked'; }
+    return 'bad';
+  }
+  function requireKey() {
+    if (autoUnlocked) return true;
+    logAuto('🔒 Cần nhập key ở mục AUTO để dùng Auto');
+    try { if (ui) { ui.classList.add('open'); go('auto'); } } catch (_) {}
+    return false;
+  }
   let bankCount = 0;   // nạp trong start()
 
   function isReviewPage() {
@@ -441,7 +491,7 @@
 
   function resolveIds(S, key) {
     let ids = cache.get(key);
-    if (ids === undefined) { const rk = rank(S.text); ids = decide(rk); cache.set(key, ids); }
+    if (ids === undefined) { const rk = rank(S.text); ids = decide(rk); if (!ids.length) ids = decideCompact(S.text); cache.set(key, ids); }
     return ids;
   }
 
@@ -478,6 +528,24 @@
     return { nodes, text, norm: norm(text) };
   }
 
+  let lastPaintReport = '';
+  function buildPaintReport(list) {
+    const L = ['AZOTA PAINT · báo cáo không khớp · ' + VERSION, 'Trang: ' + location.href,
+      'Ngân hàng: ' + bankCount + ' câu · bỏ qua hỏng: ' + canonBad, 'Không khớp: ' + list.length, ''];
+    for (const x of list) {
+      const text = x.S.text.replace(/\s+/g, ' ').trim();
+      const rk = rank(x.S.text).slice(0, 3), cr = compactRank(x.S.text).slice(0, 3);
+      L.push('--- Câu ' + x.b.no + ' ---');
+      L.push('Đề trên trang: ' + text.slice(0, 300));
+      L.push('Top theo từ: ' + (rk.length ? rk.map(r => '#' + r.i + '(' + r.c.toFixed(2) + ') ' + BK[r.i].q.slice(0, 40)).join(' | ') : '-'));
+      L.push('Top theo ký tự: ' + (cr.length ? cr.map(r => '#' + r.i + '(' + r.c.toFixed(2) + ') ' + BK[r.i].q.slice(0, 40)).join(' | ') : '-'));
+      const best = cr[0] ? BK[cr[0].i] : (rk[0] ? BK[rk[0].i] : null);
+      if (best) L.push('Mục gần nhất: ' + best.type + ' · q="' + best.q.slice(0, 80) + '"' + (best.opts ? ' · opts=' + JSON.stringify(best.opts).slice(0, 160) : ''));
+      L.push('');
+    }
+    return L.join('\n');
+  }
+
   function scanBlocks(blocks) {
     const items = blocks.map(b => { const S = blockNodes(b.el), key = sigOf(S); S.head = b.head; return { b, S, key, ids: S.norm ? resolveIds(S, key) : [] }; });
     const pageKey = items.map(x => x.key).join(',') + '#' + bankCount;
@@ -490,6 +558,7 @@
       paint(x.ids, x.S, true).forEach(l => lines.push('Câu ' + x.b.no + ': ' + l));
     }
     lastPaintKey = pageKey; obsTake();
+    lastPaintReport = bad.length ? buildPaintReport(items.filter(x => !x.ids.length)) : '';
     setResults(lines);
     setStatus('Đã đối chiếu ' + ok + '/' + items.length + ' câu' + (bad.length ? ' · Chưa khớp: Câu ' + bad.join(', ') : '') + '.');
     renderStats();
@@ -716,6 +785,7 @@
 
   async function autoLoop() {
     if (autoRunning) return;
+    if (!requireKey()) return;
     if (!isPractice()) { logAuto('Lỗi: Không phải chế độ luyện tập, đã dừng'); return; }
     autoRunning = true; autoStop = false;
     const href = location.href;
@@ -742,7 +812,8 @@
       const S = currentS(prog);
       const sig = hash(S.norm.slice(0, 300));
       if (prog.cur !== lastCur && sig === lastSig) { if (await bail('nội dung câu ' + prog.cur + ' chưa tải')) continue; break; }
-      const ids = decide(rank(S.text));
+      let ids = decide(rank(S.text));
+      if (!ids.length) ids = decideCompact(S.text);
       const m = ids.length ? BK[ids[0]] : null;
       if (!m) { if (await bail(`Câu ${prog.cur} không có trong Bank`, true)) continue; break; }
 
@@ -849,7 +920,7 @@
     findBlocks().length > 0;
 
   // ---- Chẩn đoán: so từng đáp án/ý của ngân hàng với trang, để báo cáo đủ thông tin sửa trong một lượt ----
-  const VERSION = 'v3-diag-2';
+  const VERSION = 'v3-diag-3';
   const plainOf = (el, n) => textOf(el).replace(/\s+/g, ' ').trim().slice(0, n);
   const tokCover = (target, text) => {
     const T = new Set(tok(target)); if (!T.size) return 0;
@@ -865,6 +936,8 @@
     const out = [];
     out.push('Đề đã đọc (văn bản): ' + S.text.replace(/\s+/g, ' ').trim().slice(0, 300));
     const top = rk.slice(0, 3);
+    const ctop = compactRank(S.text).slice(0, 2);
+    out.push('Khớp theo ký tự: ' + (ctop.length ? ctop.map(r => '#' + r.i + '(' + r.c.toFixed(2) + ')').join(' | ') : '-'));
     out.push('Ngân hàng khớp đề: ' + (ids.length ? 'CÓ' : 'KHÔNG') + ' · top: ' +
       (top.length ? top.map(r => '#' + r.i + '(' + r.c.toFixed(2) + ') "' + BK[r.i].q.slice(0, 50) + '"').join(' | ') : '-'));
     const ref = m || (top[0] ? BK[top[0].i] : null);
@@ -933,6 +1006,7 @@
 
   async function scrollAuto() {
     if (autoRunning) return;
+    if (!requireKey()) return;
     if (!isScrollPractice()) { logAuto('Lỗi: không phải trang làm bài cuộn'); return; }
     autoRunning = true; autoStop = false;
     let done = 0; const skipped = [], failed = [], snap = {};
@@ -957,7 +1031,8 @@
         NM.clear(); CMM.clear();
         const S = blockNodes(bl.el);
         const rk = rank(S.text);
-        const ids = decide(rk);
+        let ids = decide(rk);
+        if (!ids.length) ids = decideCompact(S.text);
         const m = ids.length ? BK[ids[0]] : null;
         snap['diag' + no] = diagBlock(bl, S, m, rk, ids);
         if (!m) { skipped.push(no); continue; }
@@ -995,6 +1070,7 @@
           const inp = bl.el.querySelector('input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea');
           const want = String(m.ans[0]);
           if (!inp) { failed.push(no + ' (không thấy ô nhập)'); continue; }
+          if (!/^[-−]?\d{1,7}([.,]\d{1,6})?$/.test(want)) { failed.push(no + ' (đáp án điền số nghi hỏng "' + cut(want, 14) + '": xóa bank và trích xuất lại)'); continue; }
           const proto = inp.tagName === 'TEXTAREA' ? w_TextArea : w_Input;
           proto.set.call(inp, want);
           inp.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1022,6 +1098,7 @@
    * ===================================================================== */
   let started = false;
   let ui = null, tab = null, titleEl = null, bBack = null, status = null, res = null, stats = null, dInfo = null, autoLog = null;
+  let lockBox = null, ctlBox = null;
   let bOn = null, bAutoMode = null, marq = null, marqSpan = null, styleEl = null, obs = null, watchId = 0;
   const pagesMap = {}, homeSubs = {}, speedInputs = {}, themeCtl = {};
   let stack = ['home'];
@@ -1112,7 +1189,8 @@
     dInfo.textContent = 'Bank: ' + bankCount + ' câu' + (canonBad ? ' · ⚠ bỏ ' + canonBad + ' câu hỏng: Xóa hết rồi trích xuất lại' : '');
     bOn.textContent = on ? 'PAINT: ON' : 'PAINT: OFF';
     bAutoMode.textContent = 'Tự chạy khi vào luyện tập: ' + (autoStartOn ? 'ON' : 'OFF');
-    homeSubs.auto.textContent = autoRunning ? 'đang chạy' : (autoStartOn ? 'tự chạy' : 'tắt');
+    homeSubs.auto.textContent = !autoUnlocked ? '🔒 khoá' : (autoRunning ? 'đang chạy' : (autoStartOn ? 'tự chạy' : 'tắt'));
+    if (lockBox) { lockBox.style.display = autoUnlocked ? 'none' : ''; ctlBox.style.display = autoUnlocked ? '' : 'none'; }
     homeSubs.speed.textContent = '×' + SPD.mult;
     homeSubs.data.textContent = bankCount + ' câu';
 
@@ -1207,32 +1285,60 @@
     // Intro stays until user interaction.
   }
 
-  // Đáp án điền số: các phần tử lá đứng sau nhãn "Đáp án được chấp nhận", dừng ở "Thí sinh..."
+  // Đáp án điền số: lấy chữ của từng KHỐI (chip) đứng sau nhãn "Đáp án được chấp nhận", dừng ở "Thí sinh..."
+  const saDiag = [];
+  const collapseRep = v => { const m = /^(\d+[.,]\d+)\1+$/.exec(v) || /^(\d{2,})\1{2,}$/.exec(v); return m ? m[1] : v; };
   function saAnswers(b) {
-    const txt = el => (el.textContent || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const t0 = x => String(x || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    const LABEL = /^Đáp án được chấp nhận/i, STOP = /^(Thí sinh|Giải thích|Câu\s*\d)/i;
     const all = [...b.querySelectorAll('*')];
-    const i = all.findIndex(e => e.children.length === 0 && /^Đáp án được chấp nhận/i.test(txt(e)));
-    const out = [];
-    if (i >= 0) {
-      for (const e of all.slice(i + 1)) {
-        if (e.children.length) continue;
-        const t = txt(e);
-        if (!t) continue;
-        if (/^(Thí sinh|Giải thích|Câu\s*\d)/i.test(t)) break;
-        out.push(t);
+    const lbl = all.find(e => e.children.length === 0 && LABEL.test(t0(e.textContent)));
+    const diag = { id: b.getAttribute('data-sticky-question-id') || '?', label: !!lbl, pieces: [], groups: [], values: [] };
+    const pieces = [];
+    if (lbl) {
+      const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+      let n, after = false;
+      while ((n = w.nextNode())) {
+        if (lbl.contains(n)) { after = true; continue; }
+        if (!after) continue;
+        const t = t0(n.nodeValue); if (!t) continue;
+        const p = n.parentElement;
+        if (!p || p.closest('mjx-math,.katex-html,.aza-ui,.aza-badge,script,style')) continue;
+        if (STOP.test(t)) break;
+        pieces.push({ t, p });
       }
     }
-    if (!out.length) {
+    diag.pieces = pieces.slice(0, 12).map(x => x.t);
+    // gom các mảnh theo khối (phần tử không phải inline gần nhất)
+    const blockOf = p => { let c = p; while (c && c !== b && /^(inline|contents)$/.test(getComputedStyle(c).display)) c = c.parentElement; return c || b; };
+    const groups = [];
+    for (const pc of pieces) {
+      const cb = blockOf(pc.p), last = groups[groups.length - 1];
+      if (last && (last.el === cb || last.el.contains(cb) || cb.contains(last.el))) { last.el = last.el.contains(cb) ? last.el : cb; last.parts.push(pc.t); }
+      else groups.push({ el: cb, parts: [pc.t] });
+      if (groups.length > 6) break;
+    }
+    const values = [];
+    for (const g of groups) {
+      const ded = g.parts.filter((x, k) => k === 0 || x !== g.parts[k - 1]);   // bỏ bản sao liền nhau
+      const v = collapseRep(ded.join(''));
+      if (v && !values.includes(v)) values.push(v);
+    }
+    diag.groups = groups.map(g => g.parts.join(' | ')).slice(0, 4);
+    if (!values.length) {
       for (const e of b.querySelectorAll('.keyText')) {
-        const t = txt(e).replace(/^Đáp án được chấp nhận\s*:?\s*/i, '');
-        if (/^Đáp án được chấp nhận/i.test(txt(e)) && t) out.push(t);
+        const tx = t0(e.textContent);
+        if (LABEL.test(tx)) { const v = collapseRep(tx.replace(LABEL, '').replace(/^\s*:?\s*/, '')); if (v) values.push(v); }
       }
     }
-    return out.length ? [out.join('')] : [];
+    diag.values = values;
+    saDiag.push(diag);
+    return values;
   }
 
   async function extractReviewV2(report) {
     if (!location.pathname.includes('/test/answer-test/')) throw Error('Chỉ hỗ trợ trang xem đáp án.');
+    saDiag.length = 0;
     const href = location.href, selector = 'app-question-for-student-at-review-page';
     const blocks = () => [...document.querySelectorAll(selector)];
     const clean = el => {
@@ -1293,6 +1399,26 @@
     }
   }
 
+  let lastExtractLog = '';
+  function buildExtractLog(result, stat) {
+    const L = ['AZOTA TRÍCH XUẤT · ' + VERSION, 'Trang: ' + location.href, 'Thời điểm: ' + new Date().toLocaleString(),
+      'Đọc ' + result.items.length + '/' + result.total + ' · thêm ' + stat.added + ' · trùng ' + (stat.dup || 0) + ' · hỏng ' + (stat.invalid || 0),
+      'Thiếu (không đọc được): ' + (result.skipped.length ? result.skipped.join(', ') : '-'), ''];
+    const byType = {}; for (const it of result.items) byType[it.type] = (byType[it.type] || 0) + 1;
+    L.push('Theo loại: ' + Object.keys(byType).map(k => k + '=' + byType[k]).join(', '), '');
+    L.push('Câu điền số (' + saDiag.length + '):');
+    for (const d of saDiag) {
+      L.push('- id ' + d.id + ' · nhãn: ' + (d.label ? 'thấy' : 'KHÔNG THẤY') + ' · giá trị: ' + JSON.stringify(d.values));
+      L.push('    mảnh: ' + JSON.stringify(d.pieces));
+      L.push('    nhóm: ' + JSON.stringify(d.groups));
+    }
+    return L.join('\n');
+  }
+  function copyExtractLog() {
+    if (!lastExtractLog) { setStatus('Chưa có log trích xuất (hãy trích xuất ở trang xem đáp án trước)'); return; }
+    toClip(lastExtractLog, 'Đã copy log trích xuất (' + lastExtractLog.length + ' ký tự)');
+  }
+
   async function importReviewV2() {
     try {
       const result = await extractReviewV2(setStatus);
@@ -1303,10 +1429,16 @@
       userBank=next; bankCount=loadBank(userBank);
       cache.clear(); lastPaintKey=''; renderStats();
       setStatus('Đọc '+result.items.length+'/'+result.total+' · Thêm '+stat.added+' · Bỏ hỏng '+(stat.invalid||0)+' · Thiếu '+result.skipped.join(','));
+      lastExtractLog = buildExtractLog(result, stat);
       await toClip(JSON.stringify(result.items,null,2),'Đã copy JSON · Bank '+bankCount+' câu · Thêm '+stat.added);
     } catch(e) {setStatus('Lỗi V2: '+e.message);}
   }
 
+
+  function copyPaintLog() {
+    if (!lastPaintReport) { setStatus('Không có câu "Chưa khớp" để báo cáo'); return; }
+    toClip(lastPaintReport, 'Đã copy log không khớp (' + lastPaintReport.length + ' ký tự)');
+  }
 
   function copyFailLog() {
     if (!lastReport) { logAuto('Chưa có log lỗi (chạy Auto trên bài cuộn trước)'); return; }
@@ -1347,7 +1479,7 @@
     });
     addPage('home', 'AZOTA//ASSISTANT', stats,
       r2(bOn, btn('QUÉT LẠI', () => { cache.clear(); matched.clear(); missed.clear(); rootEl = null; lastPaintKey = ''; scan(); })),
-      res, item('AUTO', 'auto'), item('TỐC ĐỘ', 'speed'), item('DỮ LIỆU', 'data'));
+      btn('📋 COPY LOG KHÔNG KHỚP', copyPaintLog), res, item('AUTO', 'auto'), item('TỐC ĐỘ', 'speed'), item('DỮ LIỆU', 'data'));
 
     // ---- Auto ----
     bAutoMode = btn('', () => {
@@ -1357,6 +1489,7 @@
     });
     const bStart = btn('▶ START', () => {
       if (autoRunning) return;
+      if (!requireKey()) return;
       if (!bankCount) { logAuto('Lỗi: Bank trống, không thể chạy'); return; }
       autoOn = true; store.set('apa_auto', true);
       blockedHref = null; restarts = 0; retryAt = 0;
@@ -1369,9 +1502,34 @@
       logAuto('Đã bấm Dừng'); renderStats();
     }, 'no');
     autoLog = h('div', 'aza-auto-log', 'Trạng thái: Sẵn sàng');
-    addPage('auto', 'AUTO',
+    // ô khoá key
+    const keyIn = h('input', 'aza-in'); keyIn.type = 'text'; keyIn.placeholder = 'Nhập key để mở khoá Auto'; keyIn.autocomplete = 'off';
+    keyIn.autocapitalize = 'characters'; keyIn.spellcheck = false;
+    const keyMsg = h('div', 'aza-note', '');
+    const bUnlock = btn('🔓 MỞ KHOÁ', async () => {
+      const r = await tryAutoKey(keyIn.value);
+      if (r === 'ok') { keyIn.value = ''; keyMsg.textContent = ''; logAuto('Đã mở khoá Auto'); renderStats(); }
+      else if (r === 'wait') keyMsg.textContent = 'Sai nhiều lần, đợi 30 giây rồi thử lại.';
+      else if (r === 'locked') keyMsg.textContent = 'Sai 5 lần, khoá 30 giây.';
+      else if (r === 'nocrypto') keyMsg.textContent = 'Trình duyệt không hỗ trợ kiểm tra key (cần trang https).';
+      else keyMsg.textContent = 'Key không đúng.';
+    }, 'go');
+    keyIn.addEventListener('keydown', e => { if (e.key === 'Enter') bUnlock.click(); });
+    lockBox = h('div');
+    lockBox.append(h('div', 'aza-card', '🔒 Auto đang khoá. Nhập key để mở.'), keyIn, bUnlock, keyMsg);
+    // tạo mã băm cho key mới (dán vào AUTO_KEY.HASH trong code)
+    const newKey = h('input', 'aza-in'); newKey.type = 'text'; newKey.placeholder = 'Key mới (để tạo mã băm)'; newKey.autocomplete = 'off';
+    ctlBox = h('div');
+    ctlBox.append(
       h('div', 'aza-note', 'Tự chạy khi vào bài luyện tập, tự thử lại khi mạng chậm, nộp bài ở câu cuối. Dừng khi gặp câu sai.'),
-      bAutoMode, r2(bStart, bStop), btn('📋 COPY LOG LỖI', copyFailLog), autoLog);
+      bAutoMode, r2(bStart, bStop), btn('📋 COPY LOG LỖI', copyFailLog), autoLog,
+      newKey,
+      btn('Tạo mã băm cho key mới', async () => {
+        if (!newKey.value.trim()) { logAuto('Nhập key mới trước'); return; }
+        try { const hh = await keyHash(newKey.value.trim()); toClip(hh, 'Đã copy mã băm. Dán vào AUTO_KEY.HASH trong code.'); } catch (e) { logAuto('Không băm được: ' + e.message); }
+      }),
+      btn('🔒 KHOÁ LẠI', () => { autoUnlocked = false; store.set('apa_key_h', ''); autoStop = true; logAuto('Đã khoá Auto'); renderStats(); }, 'no'));
+    addPage('auto', 'AUTO', lockBox, ctlBox);
 
     // ---- Tốc độ ----
     const saveSpd = () => { store.set('apa_speed', SPD); renderStats(); };
@@ -1400,6 +1558,7 @@
     dInfo = h('div', 'aza-card');
     addPage('data', 'DỮ LIỆU', dInfo,
       btn('📥 TRÍCH XUẤT ĐÁP ÁN (trang xem đáp án)', importReviewV2),
+      btn('📋 COPY LOG TRÍCH XUẤT', copyExtractLog),
       btn('📋 DÁN & NẠP TỪ CLIPBOARD', async () => {
         try {
           if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('Trình duyệt chưa cho đọc clipboard.');
@@ -1473,6 +1632,7 @@
   }
 
   function autoWatch() {
+    if (!autoUnlocked) return;   // chưa nhập key: không tự chạy
     if (!autoStartOn || autoRunning || !bankCount) return;
     if (blockedHref === location.href || Date.now() < retryAt) return;
     if (isScrollPractice()) {
