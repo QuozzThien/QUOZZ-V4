@@ -1016,6 +1016,20 @@ test('analyzeQuestion: falls back to AI, normalizes JSON, caches second call', a
   assert.equal(ai.quota.summary(I.normalizeConfig(cfg), 'groq').used, 1, 'cache hit saves quota');
 });
 
+test('patch: a known mismatch cannot be reused from either live or review cache', async () => {
+  const env = freshEnv({fetch:scriptedFetch(['A','A','B'].map(answer => openAIResponse(JSON.stringify({answer}))))});
+  const [live] = ai.extractQuestions(liveDom(LIVE_HTML).window.document);
+  live.q = 'Câu thử cache đối chiếu 2+2';
+  const review = {...live,live:false,official:{kind:'mc',letters:['B']}};
+  await ai.analyzeQuestion(live,CFG);
+  assert.equal((await ai.analyzeQuestion(review,CFG)).comparison.status,'mismatch');
+  assert.equal(ai.cache.stats().entries,0);
+  assert.equal((await ai.analyzeQuestion(review,CFG)).comparison.status,'mismatch');
+  assert.equal(ai.cache.stats().entries,0);
+  assert.equal((await ai.analyzeQuestion(live,CFG,{fast:true})).answerText,'B. 4');
+  assert.equal(env.fetch.calls.length,3);
+});
+
 test('analyzeQuestion: AI answer mismatch with official is flagged; bad JSON warns', async () => {
   const env = domEnv();
   const q = qFromDom(0);

@@ -575,6 +575,57 @@ test('Auto AI: changing a draft while waiting prevents overwriting the user', as
   assert.equal(p.bank().length,0);
 });
 
+test('patch: an alert inside the exercise cannot invalidate a correct answer', async t => {
+  const p = await autoPage(t);
+  p.mode.click();
+  await waitFor(() => p.bank().length);
+  p.doc.querySelector('main').insertAdjacentHTML('beforeend','<div role="alert">Mất mạng <button>Thử lại</button></div>');
+  await sleep(180);
+  assert.equal(p.bank().length,1);
+});
+
+test('patch: re-rendered selection and exercise retry still remove the wrong answer', async t => {
+  const p = await autoPage(t);
+  p.mode.click();
+  await waitFor(() => p.bank().length);
+  const chosen = p.doc.querySelector('.item-answer .selected-answer');
+  chosen.replaceWith(chosen.cloneNode(true));
+  p.doc.querySelector('main button:last-child').textContent = 'Thử lại';
+  await sleep(230);
+  assert.equal(p.bank().length,0);
+  assert.equal(p.w.AZA_AI.cache.stats().entries,0);
+});
+
+const tfPair = `<app-question-content-box>Xét hai phát biểu dưới đây</app-question-content-box>
+    <div>a. Một cộng một bằng hai<button>Đúng</button><button>Sai</button></div>
+    <div>b. Một bằng hai<button>Đúng</button><button>Sai</button></div>`;
+
+test('patch: stop before overriding a manual pick during delayed TF confirmation', async t => {
+  const p = await autoPage(t, {html:tfPair,accept:false,answer:{statementAnswers:{a:true,b:false}}});
+  const buttons = p.doc.querySelectorAll('main div button');
+  buttons[0].onclick = () => {
+    p.w.setTimeout(() => buttons[2].classList.add('selected-answer'), 15);
+    p.w.setTimeout(() => buttons[0].classList.add('selected-answer'), 40);
+  };
+  p.mode.click();
+  await waitFor(() => p.clicks.length && !p.ui.state.busy);
+  assert.deepEqual(p.clicks,['Đúng']);
+  assert.equal(p.bank().length,0);
+});
+
+test('patch: switching modes preserves a bank explanation for the same answer', async t => {
+  const p = await autoPage(t, {bank:[{type:'mc',q:autoStem,opts:['4','3'],a:[0]}],
+    answer:{answer:'B',explanation:'Hai cộng hai là bốn.'}});
+  p.ui.state.cfg.autoExplainBank = true;
+  p.ui.open();
+  buttonByText(p.doc,'Phân tích câu đang xem').click();
+  await waitFor(() => p.ui.state.results[0]?.explanation);
+  p.ui.close();
+  p.mode.click();
+  await waitFor(() => p.clicks.length && !p.ui.state.busy);
+  assert.equal(p.ui.state.results[0].explanation,'Hai cộng hai là bốn.');
+});
+
 test('Auto AI: a retry control unrelated to this exercise is not a grade', async t => {
   const p = await autoPage(t);
   p.doc.body.insertAdjacentHTML('beforeend','<aside><button>Thử lại</button></aside>');
@@ -623,6 +674,8 @@ for (const stop of ['STOP', 'KHOÁ LẠI', 'change']) {
 }
 
 for (const [name, opts] of [
+  ['patch: malformed TF row',{html:tfPair.replace('hai<button>Đúng</button><button>Sai</button></div>','hai<button>Đúng</button><button>Sai</button><button>Sai</button></div>'),answer:{statementAnswers:{a:true,b:false}}}],
+  ['patch: multiple answers for radio buttons',{html:autoMC.replace(/<button>(A|B)<\/button>/g,'<input type="radio" name="pick"><span class="answer-label">$1</span>'),answer:{answer:'A,B'}}],
   ['existing answer',{html:autoMC.replace('<button>A','<button aria-pressed="true">A')}],
   ['ambiguous labels',{html:autoMC.replace('>A<','>B<')}],
   ['invalid AI label',{answer:{answer:'B,H'}}],
@@ -634,6 +687,7 @@ for (const [name, opts] of [
     await waitFor(() => !p.doc.querySelector('.aza-ai-toast').hidden, 1500);
     assert.deepEqual(p.clicks, opts.accept === false ? ['B'] : []);
     assert.equal(p.bank().length,0);
+    assert.equal(p.w.AZA_AI.cache.stats().entries,0);
   });
 }
 

@@ -13,7 +13,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.2.0';
+  var VERSION = '5.2.1';
   var PROMPT_VERSION = 'v5-1';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -1635,7 +1635,8 @@
       id: id, index: index, type: type, q: qText, live: true,
       options: options, statements: statements, official: { kind: '', raw: '' },
       images: images, imageKey: imageKey(images), textForMatch: textForMatch, el: block,
-      controls: type === 'tf' ? pairs : rows
+      controls: type === 'tf' ? pairs : rows,
+      incompleteTF: dsBtns && dsBtns.length !== pairs.length * 2
     };
   }
 
@@ -1792,13 +1793,19 @@
       };
       var key = cacheKey(parts);
       var cached = getCached(key, cfg.cacheTtlDays);
+      if (cached && cached.comparison?.status === 'mismatch') {
+        removeCachedAnswers(q);
+        cached = null;
+      }
       if (!cached && opts.fast) {
         parts.mode = 'fast';
         key = cacheKey(parts);
         cached = getCached(key, cfg.cacheTtlDays);
       }
       if (cached) {
-        return Object.assign({}, cached, { cached: true, id: q.id, index: q.index, q: q.q, options: q.options, statements: q.statements, official: q.official, comparison: compareWithOfficial(cached, q) });
+        var comparison = compareWithOfficial(cached, q);
+        if (comparison.status === 'mismatch') removeCachedAnswers(q);
+        return Object.assign({}, cached, { cached: true, id: q.id, index: q.index, q: q.q, options: q.options, statements: q.statements, official: q.official, comparison: comparison });
       }
       var messages = buildQuestionPrompt(q, { fast: opts.fast });
       return chat(cfg, messages, {
@@ -1816,7 +1823,14 @@
           usage: res.usage, latency: res.latency, raw: res.text
         });
         if (!norm.ok) result.warning = (result.warning || '') + (parsed ? ' Định dạng đáp án chưa chuẩn.' : ' AI không trả về JSON; xem nội dung thô.');
-        if (norm.ok && !(opts.signal && opts.signal.aborted)) setCached(key, result, cfg.cacheMax, cfg.cacheTtlDays);
+        if (result.comparison.status === 'mismatch') removeCachedAnswers(q);
+        else if (norm.ok) {
+          var save = function () {
+            if (!opts.signal?.aborted) setCached(key, result, cfg.cacheMax, cfg.cacheTtlDays);
+          };
+          if (opts.deferCache) opts.deferCache(save);
+          else save();
+        }
         return result;
       });
     });

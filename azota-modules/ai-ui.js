@@ -429,7 +429,14 @@
   function upsertResult(r) {
     for (var i = 0; i < state.results.length; i++) {
       var x = state.results[i];
-      if ((x.id && x.id === r.id) || (x.index === r.index && x.q === r.q)) { state.results[i] = r; return; }
+      if ((x.id && x.id === r.id) || (x.index === r.index && x.q === r.q)) {
+        if (x.explanation && !r.explanation && x.answerText === r.answerText &&
+            AI.questionSignature(x) === AI.questionSignature(r)) {
+          r = Object.assign({}, r, {explanation:x.explanation, steps:x.steps, notes:x.notes});
+        }
+        state.results[i] = r;
+        return;
+      }
     }
     state.results.push(r);
     state.results.sort(function (a, b) { return (a.index || 0) - (b.index || 0); });
@@ -450,7 +457,9 @@
     if (qs) renderReviewBody(qs);
     else {
       state.current = null;
-      state.results = [];
+      state.results = state.results.filter(function (r) {
+        return r.id === q.id && r.index === q.index && AI.questionSignature(r) === AI.questionSignature(q);
+      });
     }
     function stillCurrent() {
       if (request !== state.abort) return false;
@@ -460,7 +469,11 @@
       }
       return true;
     }
-    AI.analyzeQuestion(q, cfg, { azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId }).then(async function (r) {
+    var commitCache;
+    AI.analyzeQuestion(q, cfg, {
+      azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId,
+      deferCache: autoKey && selecting() ? function (save) { commitCache = save; } : null
+    }).then(async function (r) {
       if (!stillCurrent()) return;
       if (autoKey && selecting()) {
         var applied = await bridge().applyAutoAnswer(q, r, stillCurrent);
@@ -472,6 +485,7 @@
           if (state.open) renderReviewBody();
           return;
         }
+        if (applied && commitCache) commitCache();
       }
       autoRequest = null;
       state.busy = false;

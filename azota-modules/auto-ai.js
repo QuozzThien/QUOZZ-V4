@@ -118,18 +118,18 @@ const autoAI = (() => {
     return true;
   }
 
-  function targets(q, r) {
+  function targets(q, r, inspecting = false) {
     const a = r.answer;
-    if (!a || r.warning || (r.source === 'ai' && q.images.length > r.images)) return null;
+    if (!a || q.incompleteTF || r.warning || (r.source === 'ai' && q.images.length > r.images)) return null;
     const parsed = r.source === 'ai' && AI.parseAIJSON(r.raw);
     if (q.type === 'sa') {
       const inputs = q.el.querySelectorAll('input:not([type]),input[type="text"],input[type="number"],textarea,[contenteditable="true"]');
       const input = inputs[0];
       const value = Array.isArray(a) && a.length === 1 ? a[0] : a;
-      if (inputs.length !== 1 || !text(value) || input.readOnly || !usable(input)) return null;
+      if (inputs.length !== 1 || !text(value) || (!inspecting && (input.readOnly || !usable(input)))) return null;
       if (parsed && !['string','number'].includes(typeof parsed.answer)) return null;
       const read = () => 'value' in input ? input.value : input.textContent;
-      if (read() || (input.maxLength > 0 && value.length > input.maxLength)) return null;
+      if (!inspecting && (read() || (input.maxLength > 0 && value.length > input.maxLength))) return null;
       return {input, value, confirmed: () => input.isConnected && read() === value && input.validity?.valid !== false};
     }
     const rows = q.type === 'tf' ? q.statements : q.options;
@@ -145,6 +145,7 @@ const autoAI = (() => {
       });
     } else {
       if (!Array.isArray(a) || !a.length) return null;
+      if (a.length > 1 && !q.controls.every(row => row.querySelector('input[type="checkbox"],[role="checkbox"]'))) return null;
       if (parsed) {
         const labels = String(parsed.answer).toUpperCase().split(/\s*[,;&/]\s*/).map(x => x.trim());
         if (labels.length !== a.length || labels.some((label,i) => rows[a[i]]?.label !== label)) return null;
@@ -157,15 +158,21 @@ const autoAI = (() => {
       });
       picks = a.map(i => all[i]);
     }
-    if (all.some(b => !b) || picks.some(b => !usable(b)) || selected(q.el)) return null;
+    if (all.some(b => !b) || picks.some(b => !b)) return null;
+    if (!inspecting && (picks.some(b => !usable(b)) || selected(q.el))) return null;
     const chosen = b => selected(b) || (q.type === 'mc' && selected(q.controls[all.indexOf(b)]));
-    return {picks, chosen, confirmed: () => all.every(b => b.isConnected && chosen(b) === picks.includes(b))};
+    const confirmed = (count = picks.length) => all.every(b =>
+      b.isConnected && chosen(b) === picks.slice(0,count).includes(b));
+    return {picks, chosen, confirmed};
   }
 
   function retryShown(q) {
-    const scope = q.el.closest('main,[role="main"],app-take-training') || document;
-    return [...scope.querySelectorAll('button')].some(b => b.textContent.trim() === 'Thử lại' &&
-      !b.closest('aside,nav,.item-answer,.aza-splash,[role="dialog"]') && usable(b));
+    const scope = q.el.closest('main,[role="main"],app-take-training') || q.el.parentElement;
+    if (!scope) return false;
+    return [...scope.querySelectorAll('button')].some(b =>
+      b.textContent.trim() === 'Thử lại' && usable(b) &&
+      !b.closest('aside,nav,.item-answer,.aza-splash,[role="dialog"],[role="alert"],[role="status"]') &&
+      (b.parentElement === scope || b.matches('[azt-track-service^="take-training"],button.btn-primary:not(.btn-sm)')));
   }
 
   async function applyAutoAnswer(q, r, isCurrent) {
@@ -181,8 +188,8 @@ const autoAI = (() => {
       if (!valid()) return false;
       input.dispatchEvent(new Event('change', {bubbles:true}));
     } else {
-      for (const b of plan.picks) {
-        if (!valid() || !usable(b) || plan.chosen(b)) return false;
+      for (const [index,b] of plan.picks.entries()) {
+        if (!valid() || !usable(b) || !plan.confirmed(index)) return false;
         b.click();
         if (!plan.chosen(b)) await sleep(90);
         if (!plan.chosen(b)) return false;
@@ -193,7 +200,7 @@ const autoAI = (() => {
     const pending = r.source === 'ai' ? save(q, r) : r.match?.item.ai === 'pending';
     if (pending) {
       r.ai = 'pending';
-      lastPick = {id:q.id, el:q.el, signature:AI.questionSignature(q), confirmed:plan.confirmed};
+      lastPick = {id:q.id, step:q.index, path:location.pathname, signature:AI.questionSignature(q)};
     }
     logAuto('Câu ' + (q.index+1) + ': đã chọn' + (pending ? ' · AI chưa xác minh' : r.source === 'ai' ? ' · chưa lưu' : ' · ngân hàng'));
     return true;
@@ -201,8 +208,9 @@ const autoAI = (() => {
 
   function grade(q, item) {
     if (q.live) {
-      if (!lastPick || q.el !== lastPick.el || q.id !== lastPick.id ||
-          lastPick.signature !== AI.questionSignature(q) || !lastPick.confirmed() || !AI.currentStep(document)) return '';
+      if (!lastPick || location.pathname !== lastPick.path || q.id !== lastPick.id || q.index !== lastPick.step ||
+          lastPick.signature !== AI.questionSignature(q) || AI.currentStep(document) !== q.index+1) return '';
+      if (!targets(q, AI.formatBankAnswer(item), true)?.confirmed()) return '';
       return retryShown(q) ? 'mismatch' : '';
     }
     if (q.official.kind !== q.type) return '';
@@ -217,7 +225,7 @@ const autoAI = (() => {
   }
 
   function reconcile(questions) {
-    if (questions[0]?.live && (!lastPick || lastPick.el !== questions[0].el || !retryShown(questions[0]))) return false;
+    if (questions[0]?.live && (!lastPick || lastPick.id !== questions[0].id || !retryShown(questions[0]))) return false;
     if (!questions.length || !userBank.some(r => r?.ai === 'pending')) return false;
     const bank = store.get('apa_bank', null);
     if (!Array.isArray(bank)) return false;

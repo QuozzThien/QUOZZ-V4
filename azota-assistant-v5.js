@@ -22,7 +22,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.2.0';
+  var VERSION = '5.2.1';
   var PROMPT_VERSION = 'v5-1';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -1644,7 +1644,8 @@
       id: id, index: index, type: type, q: qText, live: true,
       options: options, statements: statements, official: { kind: '', raw: '' },
       images: images, imageKey: imageKey(images), textForMatch: textForMatch, el: block,
-      controls: type === 'tf' ? pairs : rows
+      controls: type === 'tf' ? pairs : rows,
+      incompleteTF: dsBtns && dsBtns.length !== pairs.length * 2
     };
   }
 
@@ -1801,13 +1802,19 @@
       };
       var key = cacheKey(parts);
       var cached = getCached(key, cfg.cacheTtlDays);
+      if (cached && cached.comparison?.status === 'mismatch') {
+        removeCachedAnswers(q);
+        cached = null;
+      }
       if (!cached && opts.fast) {
         parts.mode = 'fast';
         key = cacheKey(parts);
         cached = getCached(key, cfg.cacheTtlDays);
       }
       if (cached) {
-        return Object.assign({}, cached, { cached: true, id: q.id, index: q.index, q: q.q, options: q.options, statements: q.statements, official: q.official, comparison: compareWithOfficial(cached, q) });
+        var comparison = compareWithOfficial(cached, q);
+        if (comparison.status === 'mismatch') removeCachedAnswers(q);
+        return Object.assign({}, cached, { cached: true, id: q.id, index: q.index, q: q.q, options: q.options, statements: q.statements, official: q.official, comparison: comparison });
       }
       var messages = buildQuestionPrompt(q, { fast: opts.fast });
       return chat(cfg, messages, {
@@ -1825,7 +1832,14 @@
           usage: res.usage, latency: res.latency, raw: res.text
         });
         if (!norm.ok) result.warning = (result.warning || '') + (parsed ? ' Định dạng đáp án chưa chuẩn.' : ' AI không trả về JSON; xem nội dung thô.');
-        if (norm.ok && !(opts.signal && opts.signal.aborted)) setCached(key, result, cfg.cacheMax, cfg.cacheTtlDays);
+        if (result.comparison.status === 'mismatch') removeCachedAnswers(q);
+        else if (norm.ok) {
+          var save = function () {
+            if (!opts.signal?.aborted) setCached(key, result, cfg.cacheMax, cfg.cacheTtlDays);
+          };
+          if (opts.deferCache) opts.deferCache(save);
+          else save();
+        }
         return result;
       });
     });
@@ -3794,18 +3808,18 @@ const autoAI = (() => {
     return true;
   }
 
-  function targets(q, r) {
+  function targets(q, r, inspecting = false) {
     const a = r.answer;
-    if (!a || r.warning || (r.source === 'ai' && q.images.length > r.images)) return null;
+    if (!a || q.incompleteTF || r.warning || (r.source === 'ai' && q.images.length > r.images)) return null;
     const parsed = r.source === 'ai' && AI.parseAIJSON(r.raw);
     if (q.type === 'sa') {
       const inputs = q.el.querySelectorAll('input:not([type]),input[type="text"],input[type="number"],textarea,[contenteditable="true"]');
       const input = inputs[0];
       const value = Array.isArray(a) && a.length === 1 ? a[0] : a;
-      if (inputs.length !== 1 || !text(value) || input.readOnly || !usable(input)) return null;
+      if (inputs.length !== 1 || !text(value) || (!inspecting && (input.readOnly || !usable(input)))) return null;
       if (parsed && !['string','number'].includes(typeof parsed.answer)) return null;
       const read = () => 'value' in input ? input.value : input.textContent;
-      if (read() || (input.maxLength > 0 && value.length > input.maxLength)) return null;
+      if (!inspecting && (read() || (input.maxLength > 0 && value.length > input.maxLength))) return null;
       return {input, value, confirmed: () => input.isConnected && read() === value && input.validity?.valid !== false};
     }
     const rows = q.type === 'tf' ? q.statements : q.options;
@@ -3821,6 +3835,7 @@ const autoAI = (() => {
       });
     } else {
       if (!Array.isArray(a) || !a.length) return null;
+      if (a.length > 1 && !q.controls.every(row => row.querySelector('input[type="checkbox"],[role="checkbox"]'))) return null;
       if (parsed) {
         const labels = String(parsed.answer).toUpperCase().split(/\s*[,;&/]\s*/).map(x => x.trim());
         if (labels.length !== a.length || labels.some((label,i) => rows[a[i]]?.label !== label)) return null;
@@ -3833,15 +3848,21 @@ const autoAI = (() => {
       });
       picks = a.map(i => all[i]);
     }
-    if (all.some(b => !b) || picks.some(b => !usable(b)) || selected(q.el)) return null;
+    if (all.some(b => !b) || picks.some(b => !b)) return null;
+    if (!inspecting && (picks.some(b => !usable(b)) || selected(q.el))) return null;
     const chosen = b => selected(b) || (q.type === 'mc' && selected(q.controls[all.indexOf(b)]));
-    return {picks, chosen, confirmed: () => all.every(b => b.isConnected && chosen(b) === picks.includes(b))};
+    const confirmed = (count = picks.length) => all.every(b =>
+      b.isConnected && chosen(b) === picks.slice(0,count).includes(b));
+    return {picks, chosen, confirmed};
   }
 
   function retryShown(q) {
-    const scope = q.el.closest('main,[role="main"],app-take-training') || document;
-    return [...scope.querySelectorAll('button')].some(b => b.textContent.trim() === 'Thử lại' &&
-      !b.closest('aside,nav,.item-answer,.aza-splash,[role="dialog"]') && usable(b));
+    const scope = q.el.closest('main,[role="main"],app-take-training') || q.el.parentElement;
+    if (!scope) return false;
+    return [...scope.querySelectorAll('button')].some(b =>
+      b.textContent.trim() === 'Thử lại' && usable(b) &&
+      !b.closest('aside,nav,.item-answer,.aza-splash,[role="dialog"],[role="alert"],[role="status"]') &&
+      (b.parentElement === scope || b.matches('[azt-track-service^="take-training"],button.btn-primary:not(.btn-sm)')));
   }
 
   async function applyAutoAnswer(q, r, isCurrent) {
@@ -3857,8 +3878,8 @@ const autoAI = (() => {
       if (!valid()) return false;
       input.dispatchEvent(new Event('change', {bubbles:true}));
     } else {
-      for (const b of plan.picks) {
-        if (!valid() || !usable(b) || plan.chosen(b)) return false;
+      for (const [index,b] of plan.picks.entries()) {
+        if (!valid() || !usable(b) || !plan.confirmed(index)) return false;
         b.click();
         if (!plan.chosen(b)) await sleep(90);
         if (!plan.chosen(b)) return false;
@@ -3869,7 +3890,7 @@ const autoAI = (() => {
     const pending = r.source === 'ai' ? save(q, r) : r.match?.item.ai === 'pending';
     if (pending) {
       r.ai = 'pending';
-      lastPick = {id:q.id, el:q.el, signature:AI.questionSignature(q), confirmed:plan.confirmed};
+      lastPick = {id:q.id, step:q.index, path:location.pathname, signature:AI.questionSignature(q)};
     }
     logAuto('Câu ' + (q.index+1) + ': đã chọn' + (pending ? ' · AI chưa xác minh' : r.source === 'ai' ? ' · chưa lưu' : ' · ngân hàng'));
     return true;
@@ -3877,8 +3898,9 @@ const autoAI = (() => {
 
   function grade(q, item) {
     if (q.live) {
-      if (!lastPick || q.el !== lastPick.el || q.id !== lastPick.id ||
-          lastPick.signature !== AI.questionSignature(q) || !lastPick.confirmed() || !AI.currentStep(document)) return '';
+      if (!lastPick || location.pathname !== lastPick.path || q.id !== lastPick.id || q.index !== lastPick.step ||
+          lastPick.signature !== AI.questionSignature(q) || AI.currentStep(document) !== q.index+1) return '';
+      if (!targets(q, AI.formatBankAnswer(item), true)?.confirmed()) return '';
       return retryShown(q) ? 'mismatch' : '';
     }
     if (q.official.kind !== q.type) return '';
@@ -3893,7 +3915,7 @@ const autoAI = (() => {
   }
 
   function reconcile(questions) {
-    if (questions[0]?.live && (!lastPick || lastPick.el !== questions[0].el || !retryShown(questions[0]))) return false;
+    if (questions[0]?.live && (!lastPick || lastPick.id !== questions[0].id || !retryShown(questions[0]))) return false;
     if (!questions.length || !userBank.some(r => r?.ai === 'pending')) return false;
     const bank = store.get('apa_bank', null);
     if (!Array.isArray(bank)) return false;
@@ -4368,7 +4390,14 @@ const autoAI = (() => {
   function upsertResult(r) {
     for (var i = 0; i < state.results.length; i++) {
       var x = state.results[i];
-      if ((x.id && x.id === r.id) || (x.index === r.index && x.q === r.q)) { state.results[i] = r; return; }
+      if ((x.id && x.id === r.id) || (x.index === r.index && x.q === r.q)) {
+        if (x.explanation && !r.explanation && x.answerText === r.answerText &&
+            AI.questionSignature(x) === AI.questionSignature(r)) {
+          r = Object.assign({}, r, {explanation:x.explanation, steps:x.steps, notes:x.notes});
+        }
+        state.results[i] = r;
+        return;
+      }
     }
     state.results.push(r);
     state.results.sort(function (a, b) { return (a.index || 0) - (b.index || 0); });
@@ -4389,7 +4418,9 @@ const autoAI = (() => {
     if (qs) renderReviewBody(qs);
     else {
       state.current = null;
-      state.results = [];
+      state.results = state.results.filter(function (r) {
+        return r.id === q.id && r.index === q.index && AI.questionSignature(r) === AI.questionSignature(q);
+      });
     }
     function stillCurrent() {
       if (request !== state.abort) return false;
@@ -4399,7 +4430,11 @@ const autoAI = (() => {
       }
       return true;
     }
-    AI.analyzeQuestion(q, cfg, { azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId }).then(async function (r) {
+    var commitCache;
+    AI.analyzeQuestion(q, cfg, {
+      azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId,
+      deferCache: autoKey && selecting() ? function (save) { commitCache = save; } : null
+    }).then(async function (r) {
       if (!stillCurrent()) return;
       if (autoKey && selecting()) {
         var applied = await bridge().applyAutoAnswer(q, r, stillCurrent);
@@ -4411,6 +4446,7 @@ const autoAI = (() => {
           if (state.open) renderReviewBody();
           return;
         }
+        if (applied && commitCache) commitCache();
       }
       autoRequest = null;
       state.busy = false;
