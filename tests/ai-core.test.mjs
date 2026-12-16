@@ -838,6 +838,44 @@ test('live: skip loading screens and exclude account details around a single que
   assert.equal(q.index, 6);
 });
 
+test('live: a recognized wrapper with a loading message is not a short answer', () => {
+  const dom = liveDom(`<app-question-for-student-at-step-page>Đang tải...</app-question-for-student-at-step-page>
+    <app-question-for-student-at-step-page><app-question-content-box>Đang tải…</app-question-content-box><input></app-question-for-student-at-step-page>`);
+  assert.deepEqual(ai.extractQuestions(dom.window.document).map(q => q.q), []);
+});
+
+test('live: an old review subtree cannot supply questions or comparisons', () => {
+  const dom = liveDom(`<section hidden><app-question-for-student-at-review-page>
+    <app-question-content-box>Câu cũ</app-question-content-box><div class="keyText">Đáp án đúng: 7</div>
+    </app-question-for-student-at-review-page></section>${LIVE_HTML}`);
+  const doc = dom.window.document;
+  assert.deepEqual(ai.extractQuestions(doc).map(q => q.id), ['L1', 'L2', 'L3']);
+  doc.querySelector('section').hidden = false;
+  assert.equal(ai.findCurrentBlock(doc).getAttribute('data-sticky-question-id'), 'L1');
+  assert.equal(ai.extractQuestions(doc)[0].official.kind, '');
+});
+
+test('live: wait for step content when progress changes before the DOM', () => {
+  const dom = liveDom('<button>Câu 4/8</button>' + LIVE_HTML);
+  const doc = dom.window.document;
+  assert.equal(ai.findCurrentBlock(doc), null);
+  doc.querySelectorAll('app-question-for-student-at-full-test').forEach((e,i) => { if (i) e.remove(); });
+  assert.equal(ai.findCurrentBlock(doc), null);
+  assert.equal(ai.extractQuestions(doc).length, 0);
+});
+
+test('live: bank result and explanation use displayed letters even if B comes before A', async () => {
+  const dom = liveDom(LIVE_HTML.replace('>A</button>', '>X</button>').replace('>B</button>', '>A</button>').replace('>X</button>', '>B</button>'));
+  const env = freshEnv({ fetch: scriptedFetch([openAIResponse('{"explanation":"Kiểm tra"}')]) });
+  const [q] = ai.extractQuestions(dom.window.document);
+  const api = bankApi([{ type: 'mc', q: q.q, opts: ['3','4'], a: [1] }]);
+  const r = await ai.analyzeQuestion(q, CFG, { azaApi: api, explainBank: true });
+  assert.equal(r.answerText, 'A. 4');
+  const prompt = JSON.parse(env.fetch.calls[0].body).messages[1].content;
+  assert.match(prompt, /ngân hàng: A\. 4/);
+  assert.doesNotMatch(prompt, /Đáp án chính thức trên trang/);
+});
+
 test('live: shuffled options and nested true/false controls follow page order', async () => {
   const dom = liveDom(LIVE_HTML.replaceAll('<button type="button">Đúng</button><button type="button">Sai</button>',
     '<div><button>Đúng</button><button>Sai</button></div>'));

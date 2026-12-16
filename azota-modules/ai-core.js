@@ -954,7 +954,7 @@
     }
     if (q.type === 'sa') lines.push('Yêu cầu: trả lời ngắn gọn bằng số hoặc cụm từ đúng nhất.');
     if (opts.knownAnswer) {
-      lines.push('Đáp án chính thức trên trang: ' + opts.knownAnswer);
+      lines.push((q.live ? 'Đáp án từ ngân hàng: ' : 'Đáp án chính thức trên trang: ') + opts.knownAnswer);
       lines.push('Hãy xác nhận đáp án này và giải thích vì sao nó đúng.');
     }
     if (q.images && q.images.length) lines.push('Có ' + Math.min(q.images.length, 2) + ' hình ảnh đính kèm; hãy đọc hình ảnh để trả lời.');
@@ -1168,7 +1168,7 @@
     if (item.type === 'mc') {
       var idx = item.a || [];
       var lines = idx.map(function (i) {
-        var label = String.fromCharCode(65 + i);
+        var label = (item.labels && item.labels[i]) || String.fromCharCode(65 + i);
         return label + '. ' + (item.opts[i] || '');
       });
       return { answerText: lines.join('; '), answer: idx };
@@ -1177,7 +1177,7 @@
       var st = item.st || [];
       var vals = {};
       var out = st.map(function (s, i) {
-        var lab = 'abcd'[i] || String(i);
+        var lab = (item.labels && item.labels[i]) || 'abcd'[i] || String(i);
         vals[lab] = !!s.v;
         return lab + '. ' + (s.v ? 'Đúng' : 'Sai') + ' — ' + s.t;
       });
@@ -1199,8 +1199,10 @@
     var keys = bank.map(function (o) { return key(mc ? o : o.t); });
     var order = page.map(function (o) { return keys.indexOf(key(o.text)); });
     if (order.includes(-1) || new Set(order).size !== page.length) return null;
-    if (!mc) return Object.assign({}, item, { st: order.map(function (i) { return bank[i]; }) });
+    var labels = page.map(function (o) { return o.label; });
+    if (!mc) return Object.assign({}, item, { labels: labels, st: order.map(function (i) { return bank[i]; }) });
     return Object.assign({}, item, {
+      labels: labels,
       opts: page.map(function (o) { return o.text; }),
       a: item.a.map(function (i) { return order.indexOf(i); })
     });
@@ -1236,21 +1238,32 @@
   /* DOM extraction (review + live test pages)                           */
   /* ------------------------------------------------------------------ */
 
+  var LIVE_ROUTE = /\/test\/(?:take|take-training|do|lam-bai|practice)(?:\/|$)/i;
+  var REVIEW_ROUTE = /\/test\/(?:answer-test|review|result|ket-qua|xem-dap-an|view-answer)(?:\/|$)/i;
+  var REVIEW_BLOCK = 'app-question-for-student-at-review-page';
+
+  function activeBlock(el) {
+    if (el.closest('[hidden],[aria-hidden="true"],[inert],.aza-ui,.aza-splash,.aza-badge')) return false;
+    for (var p = el; p; p = p.parentElement) {
+      if (p.style.display === 'none' || p.style.visibility === 'hidden') return false;
+    }
+    return true;
+  }
+
   function isReviewPage(loc, doc) {
     loc = loc || env.location;
     doc = doc || env.document;
     var path = String(loc && loc.pathname || '');
-    if (/\/test\/answer-test(?:\/|$)/i.test(path)) return true;
-    if (doc && doc.querySelector && doc.querySelector('app-question-for-student-at-review-page')) return true;
-    if (/\/test\/(?:review|result|ket-qua|xem-dap-an|view-answer)(?:\/|$)/i.test(path)) return true;
-    return false;
+    if (LIVE_ROUTE.test(path)) return false;
+    return REVIEW_ROUTE.test(path) || findReviewBlocks(doc).length > 0;
   }
 
   function isLivePage(loc, doc) {
     loc = loc || env.location;
     doc = doc || env.document;
     var path = String(loc && loc.pathname || '');
-    if (/\/test\/(?:take|take-training|do|lam-bai|practice)(?:\/|$)/i.test(path)) return true;
+    if (LIVE_ROUTE.test(path)) return true;
+    if (REVIEW_ROUTE.test(path)) return false;
     if (doc && doc.querySelector) {
       if (doc.querySelector('[azt-track-service^="take-training"]')) return true;
       if (doc.querySelector('app-question-for-student-at-step-page, app-question-for-student-at-full-test, app-question-answer-view-for-student-at-step-page, app-question-answer-view-for-student-at-full-test')) return true;
@@ -1267,7 +1280,8 @@
   function findReviewBlocks(doc) {
     doc = doc || env.document;
     if (!doc || !doc.querySelectorAll) return [];
-    return Array.prototype.slice.call(doc.querySelectorAll('app-question-for-student-at-review-page'));
+    if (doc.location && LIVE_ROUTE.test(doc.location.pathname)) return [];
+    return Array.from(doc.querySelectorAll(REVIEW_BLOCK)).filter(activeBlock);
   }
 
   function isUiNode(el) {
@@ -1276,9 +1290,8 @@
 
   function currentStep(doc) {
     for (var b of doc.querySelectorAll('button')) {
-      if (isUiNode(b)) continue;
       var m = /^Câu\s*(\d+)\s*\/\s*(\d+)$/i.exec(b.textContent.trim());
-      if (m && +m[1] > 0 && +m[1] <= +m[2]) return +m[1];
+      if (m && +m[1] > 0 && +m[1] <= +m[2] && activeBlock(b) && !b.closest(REVIEW_BLOCK)) return +m[1];
     }
     return 0;
   }
@@ -1291,20 +1304,20 @@
     if (!doc || !doc.body || !isLivePage(doc.location, doc)) return [];
     var wrapper = 'app-question-for-student-at-step-page, app-question-for-student-at-full-test';
     var blocks = Array.from(doc.querySelectorAll(wrapper)).filter(function (el) {
-      return !isUiNode(el) && !el.querySelector(wrapper);
+      return activeBlock(el) && !el.closest(REVIEW_BLOCK) && !el.querySelector(wrapper);
     });
     // Without a known wrapper, use the smallest ancestor containing both
     // the question and its controls. Never fall back to the entire app.
     if (!blocks.length) {
       var anchors = Array.from(doc.querySelectorAll(LIVE_CONTENT)).filter(function (el) {
-        return !isUiNode(el) && !el.parentElement.closest(LIVE_CONTENT);
+        return activeBlock(el) && !el.closest(REVIEW_BLOCK) && !el.parentElement.closest(LIVE_CONTENT);
       });
       if (!anchors.length) {
         var w = doc.createTreeWalker(doc.body, 4), n;
         while ((n = w.nextNode())) {
           if (!/^\s*Câu\s*\d+\s*$/i.test(n.nodeValue)) continue;
           var p = n.parentElement;
-          if (!isUiNode(p) && !p.closest('script,style,textarea,button,nav')) anchors.push(p);
+          if (activeBlock(p) && !p.closest(REVIEW_BLOCK + ',script,style,textarea,button,nav')) anchors.push(p);
         }
       }
       anchors.forEach(function (anchor) {
@@ -1315,12 +1328,14 @@
         }
       });
     }
-    var step = blocks.length === 1 ? currentStep(doc) : 0;
-    return blocks.map(function (el, i) {
+    var step = currentStep(doc);
+    var numbered = blocks.map(function (el, i) {
       var label = el.querySelector('.question-head') || el.querySelector(LIVE_CONTENT) || el;
       var m = /^\s*Câu\s*(\d+)/i.exec(label.textContent);
-      return { el: el, no: step || (m && +m[1]) || i + 1 };
+      return { el: el, no: (m && +m[1]) || (blocks.length === 1 && step) || i + 1 };
     });
+    if (step && !numbered.some(function (b) { return b.no === step; })) return [];
+    return numbered;
   }
 
   function mathAwareText(el) {
@@ -1517,7 +1532,7 @@
   }
 
   function extractLiveQuestion(block, index) {
-    if (!block) return null;
+    if (!block || block.closest('[aria-busy="true"]')) return null;
     var content = block.querySelector(LIVE_CONTENT);
     var qText = content ? mathAwareText(content) : '';
     if (!qText) {
@@ -1526,6 +1541,7 @@
       qText = mathAwareText(clone);
     }
     qText = qText.replace(/^Câu\s*\d+\s*[:.)-]?\s*/i, '').replace(/\bID\s*:\s*\d+\b/ig, '').trim();
+    if (/^(?:đang tải(?: câu hỏi| dữ liệu)?|loading)[\s.…]*$/i.test(qText)) return null;
 
     // True/False rows: nearest container holding exactly two "Đúng"/"Sai" buttons.
     var tfRows = [];
@@ -1544,10 +1560,12 @@
           if (inRow.length === 2) {
             var rc = a.cloneNode(true);
             rc.querySelectorAll('button,[role="button"],.aza-badge,.aza-ui,.aza-splash,script,style,noscript').forEach(function (x) { x.remove(); });
-            var txt = mathAwareText(rc).replace(/^[a-dA-D]\s*[.):]\s*/, '').trim();
+            var raw = mathAwareText(rc);
+            var prefix = /^([a-d])\s*[.):]\s*/i.exec(raw);
+            var txt = prefix ? raw.slice(prefix[0].length).trim() : raw;
             if (txt) {
               used.add(inRow[0]); used.add(inRow[1]);
-              tfRows.push(txt);
+              tfRows.push({ label: prefix ? prefix[1].toLowerCase() : String.fromCharCode(97 + tfRows.length), text: txt });
               return;
             }
           }
@@ -1563,10 +1581,11 @@
     var mcOptions = rows.map(function (row, i) { return readLiveOption(row, i); }).filter(function (o) { return !!o.text; });
 
     var type = tfRows.length ? 'tf' : mcOptions.length >= 2 ? 'mc' : 'sa';
+    if (type === 'sa' && !block.querySelector('input:not([type=hidden]):not([type=radio]):not([type=checkbox]),textarea,[contenteditable="true"]')) return null;
     var images = extractImages(block, content);
     if (!qText && images.length) qText = 'Đọc câu hỏi trong hình.';
 
-    var statements = type === 'tf' ? tfRows.map(function (t, i) { return { label: 'abcd'[i] || ('s' + i), text: t }; }) : [];
+    var statements = tfRows;
     var options = type === 'tf'
       ? statements.map(function (s, i) { return { label: String.fromCharCode(65 + i), text: s.text }; })
       : mcOptions;
@@ -1597,7 +1616,7 @@
       if (!live.length) return null;
       var step = currentStep(doc);
       var hit = step && live.find(function (b) { return b.no === step; });
-      if (hit) return hit.el;
+      if (step) return hit ? hit.el : null;
       blocks = live.map(function (b) { return b.el; });
     }
 
@@ -1751,7 +1770,7 @@
     var known = formatBankAnswer(item).answerText;
     var key = cacheKey({
       v: PROMPT_VERSION, mode: 'explain', provider: cfg.provider, model: cfg.model || (PROVIDERS[cfg.provider] || {}).defaultModel,
-      type: q.type, q: normText(q.q), known: normText(known)
+      type: q.type, q: q.q, options: q.options, statements: q.statements, known: known, live: !!q.live
     });
     var cached = getCached(key, cfg.cacheTtlDays);
     if (cached) return Promise.resolve(Object.assign({}, cached, { cached: true }));
@@ -1832,6 +1851,7 @@
     canAnalyze: canAnalyze,
     findReviewBlocks: findReviewBlocks,
     findLiveBlocks: findLiveBlocks,
+    currentStep: currentStep,
     extractQuestions: extractQuestions,
     extractQuestion: extractQuestion,
     extractLiveQuestion: extractLiveQuestion,

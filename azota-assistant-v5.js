@@ -963,7 +963,7 @@
     }
     if (q.type === 'sa') lines.push('Yêu cầu: trả lời ngắn gọn bằng số hoặc cụm từ đúng nhất.');
     if (opts.knownAnswer) {
-      lines.push('Đáp án chính thức trên trang: ' + opts.knownAnswer);
+      lines.push((q.live ? 'Đáp án từ ngân hàng: ' : 'Đáp án chính thức trên trang: ') + opts.knownAnswer);
       lines.push('Hãy xác nhận đáp án này và giải thích vì sao nó đúng.');
     }
     if (q.images && q.images.length) lines.push('Có ' + Math.min(q.images.length, 2) + ' hình ảnh đính kèm; hãy đọc hình ảnh để trả lời.');
@@ -1177,7 +1177,7 @@
     if (item.type === 'mc') {
       var idx = item.a || [];
       var lines = idx.map(function (i) {
-        var label = String.fromCharCode(65 + i);
+        var label = (item.labels && item.labels[i]) || String.fromCharCode(65 + i);
         return label + '. ' + (item.opts[i] || '');
       });
       return { answerText: lines.join('; '), answer: idx };
@@ -1186,7 +1186,7 @@
       var st = item.st || [];
       var vals = {};
       var out = st.map(function (s, i) {
-        var lab = 'abcd'[i] || String(i);
+        var lab = (item.labels && item.labels[i]) || 'abcd'[i] || String(i);
         vals[lab] = !!s.v;
         return lab + '. ' + (s.v ? 'Đúng' : 'Sai') + ' — ' + s.t;
       });
@@ -1208,8 +1208,10 @@
     var keys = bank.map(function (o) { return key(mc ? o : o.t); });
     var order = page.map(function (o) { return keys.indexOf(key(o.text)); });
     if (order.includes(-1) || new Set(order).size !== page.length) return null;
-    if (!mc) return Object.assign({}, item, { st: order.map(function (i) { return bank[i]; }) });
+    var labels = page.map(function (o) { return o.label; });
+    if (!mc) return Object.assign({}, item, { labels: labels, st: order.map(function (i) { return bank[i]; }) });
     return Object.assign({}, item, {
+      labels: labels,
       opts: page.map(function (o) { return o.text; }),
       a: item.a.map(function (i) { return order.indexOf(i); })
     });
@@ -1245,21 +1247,32 @@
   /* DOM extraction (review + live test pages)                           */
   /* ------------------------------------------------------------------ */
 
+  var LIVE_ROUTE = /\/test\/(?:take|take-training|do|lam-bai|practice)(?:\/|$)/i;
+  var REVIEW_ROUTE = /\/test\/(?:answer-test|review|result|ket-qua|xem-dap-an|view-answer)(?:\/|$)/i;
+  var REVIEW_BLOCK = 'app-question-for-student-at-review-page';
+
+  function activeBlock(el) {
+    if (el.closest('[hidden],[aria-hidden="true"],[inert],.aza-ui,.aza-splash,.aza-badge')) return false;
+    for (var p = el; p; p = p.parentElement) {
+      if (p.style.display === 'none' || p.style.visibility === 'hidden') return false;
+    }
+    return true;
+  }
+
   function isReviewPage(loc, doc) {
     loc = loc || env.location;
     doc = doc || env.document;
     var path = String(loc && loc.pathname || '');
-    if (/\/test\/answer-test(?:\/|$)/i.test(path)) return true;
-    if (doc && doc.querySelector && doc.querySelector('app-question-for-student-at-review-page')) return true;
-    if (/\/test\/(?:review|result|ket-qua|xem-dap-an|view-answer)(?:\/|$)/i.test(path)) return true;
-    return false;
+    if (LIVE_ROUTE.test(path)) return false;
+    return REVIEW_ROUTE.test(path) || findReviewBlocks(doc).length > 0;
   }
 
   function isLivePage(loc, doc) {
     loc = loc || env.location;
     doc = doc || env.document;
     var path = String(loc && loc.pathname || '');
-    if (/\/test\/(?:take|take-training|do|lam-bai|practice)(?:\/|$)/i.test(path)) return true;
+    if (LIVE_ROUTE.test(path)) return true;
+    if (REVIEW_ROUTE.test(path)) return false;
     if (doc && doc.querySelector) {
       if (doc.querySelector('[azt-track-service^="take-training"]')) return true;
       if (doc.querySelector('app-question-for-student-at-step-page, app-question-for-student-at-full-test, app-question-answer-view-for-student-at-step-page, app-question-answer-view-for-student-at-full-test')) return true;
@@ -1276,7 +1289,8 @@
   function findReviewBlocks(doc) {
     doc = doc || env.document;
     if (!doc || !doc.querySelectorAll) return [];
-    return Array.prototype.slice.call(doc.querySelectorAll('app-question-for-student-at-review-page'));
+    if (doc.location && LIVE_ROUTE.test(doc.location.pathname)) return [];
+    return Array.from(doc.querySelectorAll(REVIEW_BLOCK)).filter(activeBlock);
   }
 
   function isUiNode(el) {
@@ -1285,9 +1299,8 @@
 
   function currentStep(doc) {
     for (var b of doc.querySelectorAll('button')) {
-      if (isUiNode(b)) continue;
       var m = /^Câu\s*(\d+)\s*\/\s*(\d+)$/i.exec(b.textContent.trim());
-      if (m && +m[1] > 0 && +m[1] <= +m[2]) return +m[1];
+      if (m && +m[1] > 0 && +m[1] <= +m[2] && activeBlock(b) && !b.closest(REVIEW_BLOCK)) return +m[1];
     }
     return 0;
   }
@@ -1300,20 +1313,20 @@
     if (!doc || !doc.body || !isLivePage(doc.location, doc)) return [];
     var wrapper = 'app-question-for-student-at-step-page, app-question-for-student-at-full-test';
     var blocks = Array.from(doc.querySelectorAll(wrapper)).filter(function (el) {
-      return !isUiNode(el) && !el.querySelector(wrapper);
+      return activeBlock(el) && !el.closest(REVIEW_BLOCK) && !el.querySelector(wrapper);
     });
     // Without a known wrapper, use the smallest ancestor containing both
     // the question and its controls. Never fall back to the entire app.
     if (!blocks.length) {
       var anchors = Array.from(doc.querySelectorAll(LIVE_CONTENT)).filter(function (el) {
-        return !isUiNode(el) && !el.parentElement.closest(LIVE_CONTENT);
+        return activeBlock(el) && !el.closest(REVIEW_BLOCK) && !el.parentElement.closest(LIVE_CONTENT);
       });
       if (!anchors.length) {
         var w = doc.createTreeWalker(doc.body, 4), n;
         while ((n = w.nextNode())) {
           if (!/^\s*Câu\s*\d+\s*$/i.test(n.nodeValue)) continue;
           var p = n.parentElement;
-          if (!isUiNode(p) && !p.closest('script,style,textarea,button,nav')) anchors.push(p);
+          if (activeBlock(p) && !p.closest(REVIEW_BLOCK + ',script,style,textarea,button,nav')) anchors.push(p);
         }
       }
       anchors.forEach(function (anchor) {
@@ -1324,12 +1337,14 @@
         }
       });
     }
-    var step = blocks.length === 1 ? currentStep(doc) : 0;
-    return blocks.map(function (el, i) {
+    var step = currentStep(doc);
+    var numbered = blocks.map(function (el, i) {
       var label = el.querySelector('.question-head') || el.querySelector(LIVE_CONTENT) || el;
       var m = /^\s*Câu\s*(\d+)/i.exec(label.textContent);
-      return { el: el, no: step || (m && +m[1]) || i + 1 };
+      return { el: el, no: (m && +m[1]) || (blocks.length === 1 && step) || i + 1 };
     });
+    if (step && !numbered.some(function (b) { return b.no === step; })) return [];
+    return numbered;
   }
 
   function mathAwareText(el) {
@@ -1526,7 +1541,7 @@
   }
 
   function extractLiveQuestion(block, index) {
-    if (!block) return null;
+    if (!block || block.closest('[aria-busy="true"]')) return null;
     var content = block.querySelector(LIVE_CONTENT);
     var qText = content ? mathAwareText(content) : '';
     if (!qText) {
@@ -1535,6 +1550,7 @@
       qText = mathAwareText(clone);
     }
     qText = qText.replace(/^Câu\s*\d+\s*[:.)-]?\s*/i, '').replace(/\bID\s*:\s*\d+\b/ig, '').trim();
+    if (/^(?:đang tải(?: câu hỏi| dữ liệu)?|loading)[\s.…]*$/i.test(qText)) return null;
 
     // True/False rows: nearest container holding exactly two "Đúng"/"Sai" buttons.
     var tfRows = [];
@@ -1553,10 +1569,12 @@
           if (inRow.length === 2) {
             var rc = a.cloneNode(true);
             rc.querySelectorAll('button,[role="button"],.aza-badge,.aza-ui,.aza-splash,script,style,noscript').forEach(function (x) { x.remove(); });
-            var txt = mathAwareText(rc).replace(/^[a-dA-D]\s*[.):]\s*/, '').trim();
+            var raw = mathAwareText(rc);
+            var prefix = /^([a-d])\s*[.):]\s*/i.exec(raw);
+            var txt = prefix ? raw.slice(prefix[0].length).trim() : raw;
             if (txt) {
               used.add(inRow[0]); used.add(inRow[1]);
-              tfRows.push(txt);
+              tfRows.push({ label: prefix ? prefix[1].toLowerCase() : String.fromCharCode(97 + tfRows.length), text: txt });
               return;
             }
           }
@@ -1572,10 +1590,11 @@
     var mcOptions = rows.map(function (row, i) { return readLiveOption(row, i); }).filter(function (o) { return !!o.text; });
 
     var type = tfRows.length ? 'tf' : mcOptions.length >= 2 ? 'mc' : 'sa';
+    if (type === 'sa' && !block.querySelector('input:not([type=hidden]):not([type=radio]):not([type=checkbox]),textarea,[contenteditable="true"]')) return null;
     var images = extractImages(block, content);
     if (!qText && images.length) qText = 'Đọc câu hỏi trong hình.';
 
-    var statements = type === 'tf' ? tfRows.map(function (t, i) { return { label: 'abcd'[i] || ('s' + i), text: t }; }) : [];
+    var statements = tfRows;
     var options = type === 'tf'
       ? statements.map(function (s, i) { return { label: String.fromCharCode(65 + i), text: s.text }; })
       : mcOptions;
@@ -1606,7 +1625,7 @@
       if (!live.length) return null;
       var step = currentStep(doc);
       var hit = step && live.find(function (b) { return b.no === step; });
-      if (hit) return hit.el;
+      if (step) return hit ? hit.el : null;
       blocks = live.map(function (b) { return b.el; });
     }
 
@@ -1760,7 +1779,7 @@
     var known = formatBankAnswer(item).answerText;
     var key = cacheKey({
       v: PROMPT_VERSION, mode: 'explain', provider: cfg.provider, model: cfg.model || (PROVIDERS[cfg.provider] || {}).defaultModel,
-      type: q.type, q: normText(q.q), known: normText(known)
+      type: q.type, q: q.q, options: q.options, statements: q.statements, known: known, live: !!q.live
     });
     var cached = getCached(key, cfg.cacheTtlDays);
     if (cached) return Promise.resolve(Object.assign({}, cached, { cached: true }));
@@ -1841,6 +1860,7 @@
     canAnalyze: canAnalyze,
     findReviewBlocks: findReviewBlocks,
     findLiveBlocks: findLiveBlocks,
+    currentStep: currentStep,
     extractQuestions: extractQuestions,
     extractQuestion: extractQuestion,
     extractLiveQuestion: extractLiveQuestion,
@@ -3781,12 +3801,12 @@
   // Angular can reuse a question element or change the entire task in place.
   // Keep result cards and pending requests bound to the original content.
   function syncQuestions(qs) {
-    var key = JSON.stringify([location.pathname, qs.map(function (q) {
-      return [q.live, q.id, q.index, q.textForMatch, q.images.map(function (img) { return img.src; })];
+    var key = JSON.stringify([location.pathname, qs[0] && qs[0].live && AI.currentStep(document), qs.map(function (q) {
+      return [q.live, q.id, q.index, q.q, q.options, q.statements, q.official, q.images.map(function (img) { return img.src; })];
     })]);
     if (state.current !== key) {
       if (state.current !== null) {
-        if (state.abort) state.abort.abort();
+        cancelAnalysis();
         state.results = [];
         setProgress('');
         setStatus('');
@@ -3795,6 +3815,21 @@
       return true;
     }
     return false;
+  }
+
+  // A fetch may resolve even after cancellation. Only the controller currently
+  // owned by the panel may update cards, progress or busy state.
+  function beginAnalysis() {
+    state.busy = true;
+    state.abort = new AbortController();
+    return state.abort;
+  }
+
+  function cancelAnalysis() {
+    var previous = state.abort;
+    state.abort = null;
+    state.busy = false;
+    if (previous) previous.abort();
   }
 
   function resultCard(r, q) {
@@ -3849,11 +3884,11 @@
         if (syncQuestions(questionsNow())) { renderReviewBody(); return; }
         if (!q) { setStatus('Không tìm thấy câu hỏi trên trang để giải thích.', true); return; }
         if (state.busy) { setStatus('Đang bận, đợi xong đã.', true); return; }
-        state.busy = true;
-        state.abort = new AbortController();
+        var request = beginAnalysis();
         setStatus('Đang xin AI giải thích câu ' + ((r.index || 0) + 1) + '...');
         updateBusyUI();
-        AI.explainBankAnswer(q, r.match.item, state.cfg, { signal: state.abort.signal }).then(function (ex) {
+        AI.explainBankAnswer(q, r.match.item, state.cfg, { signal: request.signal }).then(function (ex) {
+          if (request !== state.abort) return;
           r.source = 'bank+ai';
           r.explanation = ex.explanation;
           r.steps = ex.steps;
@@ -3867,6 +3902,7 @@
           renderReviewBody();
           updateFooter();
         }).catch(function (e) {
+          if (request !== state.abort) return;
           state.busy = false;
           r.warning = 'Không giải thích được: ' + e.message;
           setStatus(e.message, true);
@@ -3906,7 +3942,12 @@
 
     var bCur = btn('🔍 Phân tích câu đang xem', 'primary', function () { analyzeCurrent(); });
     var bAll = btn('⚡ Quét toàn bộ trang (' + qs.length + ' câu)', '', function () { analyzeAllNow(); });
-    var bStop = btn('■ Dừng', 'danger', function () { if (state.abort) state.abort.abort(); });
+    var bStop = btn('■ Dừng', 'danger', function () {
+      cancelAnalysis();
+      setProgress('');
+      setStatus('Đã dừng phân tích.');
+      renderReviewBody();
+    });
     bCur.disabled = state.busy;
     bAll.disabled = state.busy || !qs.length;
     bStop.disabled = !state.busy;
@@ -3950,13 +3991,13 @@
     if (!qs.length) { setStatus('Không tìm thấy câu hỏi trên trang.', true); return; }
     var block = AI.findCurrentBlock(document, window);
     var idx = block ? qs.findIndex(function (q) { return q.el === block; }) : -1;
-    if (idx < 0) idx = 0;
+    if (idx < 0) { setStatus('Đang đợi câu hiện tại tải xong.', true); return; }
     var q = qs[idx];
-    state.busy = true;
-    state.abort = new AbortController();
+    var request = beginAnalysis();
     setStatus('Đang phân tích câu ' + (q.index + 1) + '...');
     renderReviewBody(qs);
-    AI.analyzeQuestion(q, state.cfg, { azaApi: window.__AZA4__, signal: state.abort.signal }).then(function (r) {
+    AI.analyzeQuestion(q, state.cfg, { azaApi: window.__AZA4__, signal: request.signal }).then(function (r) {
+      if (request !== state.abort) return;
       state.busy = false;
       upsertResult(r);
       setStatus('Xong câu ' + (q.index + 1) + ' · nguồn: ' + (r.source === 'bank' ? 'ngân hàng' : 'AI') + (r.cached ? ' (cache)' : ''));
@@ -3964,6 +4005,7 @@
       renderReviewBody();
       updateFooter();
     }).catch(function (e) {
+      if (request !== state.abort) return;
       state.busy = false;
       upsertResult({ id: q.id, index: q.index, type: q.type, q: q.q, source: 'error', error: e.message, code: e.code });
       setStatus(e.message, true);
@@ -3979,8 +4021,7 @@
     var qs = questionsNow();
     syncQuestions(qs);
     if (!qs.length) { setStatus('Không tìm thấy câu hỏi trên trang.', true); return; }
-    state.busy = true;
-    state.abort = new AbortController();
+    var request = beginAnalysis();
     state.results = [];
     setStatus('Bắt đầu quét ' + qs.length + ' câu...');
     setProgress('0/' + qs.length);
@@ -3988,20 +4029,23 @@
     var done = 0;
     AI.analyzeAll(qs, state.cfg, {
       azaApi: window.__AZA4__,
-      signal: state.abort.signal,
+      signal: request.signal,
       delayMs: 350,
       onProgress: function (p) {
+        if (request !== state.abort) return;
         setProgress('Đang xử lý ' + (p.index + 1) + '/' + p.total + '...');
         var line = document.getElementById('aza-ai-progress-line');
         if (line) line.textContent = 'Đang xử lý ' + (p.index + 1) + '/' + p.total + '...';
       },
       onResult: function (r) {
+        if (request !== state.abort) return;
         done++;
         upsertResult(r);
         setProgress('Đã xử lý ' + done + '/' + qs.length + '...');
-        renderReviewBody(qs);
+        renderReviewBody();
       }
-    }).then(function (out) {
+    }).then(function () {
+      if (request !== state.abort) return;
       state.busy = false;
       state.results.sort(function (a, b) { return (a.index || 0) - (b.index || 0); });
       var ok = state.results.filter(function (r) { return r.source !== 'error'; }).length;
@@ -4011,6 +4055,7 @@
       renderReviewBody();
       updateFooter();
     }).catch(function (e) {
+      if (request !== state.abort) return;
       state.busy = false;
       setStatus(e.message, true);
       setProgress('');
@@ -4419,7 +4464,8 @@
         var qs = questionsNow();
         if (syncQuestions(qs)) renderReviewBody(qs);
       }, 150);
-    }).observe(document.body, { childList: true, characterData: true, subtree: true });
+    }).observe(document.body, { childList: true, characterData: true, subtree: true,
+      attributes: true, attributeFilter: ['hidden', 'aria-busy', 'aria-hidden', 'src', 'data-sticky-question-id'] });
 
     window.__AZA5_AI_UI__ = {
       toggle: toggle,

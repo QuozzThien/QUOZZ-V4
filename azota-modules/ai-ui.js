@@ -175,12 +175,12 @@
   // Angular can reuse a question element or change the entire task in place.
   // Keep result cards and pending requests bound to the original content.
   function syncQuestions(qs) {
-    var key = JSON.stringify([location.pathname, qs.map(function (q) {
-      return [q.live, q.id, q.index, q.textForMatch, q.images.map(function (img) { return img.src; })];
+    var key = JSON.stringify([location.pathname, qs[0] && qs[0].live && AI.currentStep(document), qs.map(function (q) {
+      return [q.live, q.id, q.index, q.q, q.options, q.statements, q.official, q.images.map(function (img) { return img.src; })];
     })]);
     if (state.current !== key) {
       if (state.current !== null) {
-        if (state.abort) state.abort.abort();
+        cancelAnalysis();
         state.results = [];
         setProgress('');
         setStatus('');
@@ -189,6 +189,21 @@
       return true;
     }
     return false;
+  }
+
+  // A fetch may resolve even after cancellation. Only the controller currently
+  // owned by the panel may update cards, progress or busy state.
+  function beginAnalysis() {
+    state.busy = true;
+    state.abort = new AbortController();
+    return state.abort;
+  }
+
+  function cancelAnalysis() {
+    var previous = state.abort;
+    state.abort = null;
+    state.busy = false;
+    if (previous) previous.abort();
   }
 
   function resultCard(r, q) {
@@ -243,11 +258,11 @@
         if (syncQuestions(questionsNow())) { renderReviewBody(); return; }
         if (!q) { setStatus('Không tìm thấy câu hỏi trên trang để giải thích.', true); return; }
         if (state.busy) { setStatus('Đang bận, đợi xong đã.', true); return; }
-        state.busy = true;
-        state.abort = new AbortController();
+        var request = beginAnalysis();
         setStatus('Đang xin AI giải thích câu ' + ((r.index || 0) + 1) + '...');
         updateBusyUI();
-        AI.explainBankAnswer(q, r.match.item, state.cfg, { signal: state.abort.signal }).then(function (ex) {
+        AI.explainBankAnswer(q, r.match.item, state.cfg, { signal: request.signal }).then(function (ex) {
+          if (request !== state.abort) return;
           r.source = 'bank+ai';
           r.explanation = ex.explanation;
           r.steps = ex.steps;
@@ -261,6 +276,7 @@
           renderReviewBody();
           updateFooter();
         }).catch(function (e) {
+          if (request !== state.abort) return;
           state.busy = false;
           r.warning = 'Không giải thích được: ' + e.message;
           setStatus(e.message, true);
@@ -300,7 +316,12 @@
 
     var bCur = btn('🔍 Phân tích câu đang xem', 'primary', function () { analyzeCurrent(); });
     var bAll = btn('⚡ Quét toàn bộ trang (' + qs.length + ' câu)', '', function () { analyzeAllNow(); });
-    var bStop = btn('■ Dừng', 'danger', function () { if (state.abort) state.abort.abort(); });
+    var bStop = btn('■ Dừng', 'danger', function () {
+      cancelAnalysis();
+      setProgress('');
+      setStatus('Đã dừng phân tích.');
+      renderReviewBody();
+    });
     bCur.disabled = state.busy;
     bAll.disabled = state.busy || !qs.length;
     bStop.disabled = !state.busy;
@@ -344,13 +365,13 @@
     if (!qs.length) { setStatus('Không tìm thấy câu hỏi trên trang.', true); return; }
     var block = AI.findCurrentBlock(document, window);
     var idx = block ? qs.findIndex(function (q) { return q.el === block; }) : -1;
-    if (idx < 0) idx = 0;
+    if (idx < 0) { setStatus('Đang đợi câu hiện tại tải xong.', true); return; }
     var q = qs[idx];
-    state.busy = true;
-    state.abort = new AbortController();
+    var request = beginAnalysis();
     setStatus('Đang phân tích câu ' + (q.index + 1) + '...');
     renderReviewBody(qs);
-    AI.analyzeQuestion(q, state.cfg, { azaApi: window.__AZA4__, signal: state.abort.signal }).then(function (r) {
+    AI.analyzeQuestion(q, state.cfg, { azaApi: window.__AZA4__, signal: request.signal }).then(function (r) {
+      if (request !== state.abort) return;
       state.busy = false;
       upsertResult(r);
       setStatus('Xong câu ' + (q.index + 1) + ' · nguồn: ' + (r.source === 'bank' ? 'ngân hàng' : 'AI') + (r.cached ? ' (cache)' : ''));
@@ -358,6 +379,7 @@
       renderReviewBody();
       updateFooter();
     }).catch(function (e) {
+      if (request !== state.abort) return;
       state.busy = false;
       upsertResult({ id: q.id, index: q.index, type: q.type, q: q.q, source: 'error', error: e.message, code: e.code });
       setStatus(e.message, true);
@@ -373,8 +395,7 @@
     var qs = questionsNow();
     syncQuestions(qs);
     if (!qs.length) { setStatus('Không tìm thấy câu hỏi trên trang.', true); return; }
-    state.busy = true;
-    state.abort = new AbortController();
+    var request = beginAnalysis();
     state.results = [];
     setStatus('Bắt đầu quét ' + qs.length + ' câu...');
     setProgress('0/' + qs.length);
@@ -382,20 +403,23 @@
     var done = 0;
     AI.analyzeAll(qs, state.cfg, {
       azaApi: window.__AZA4__,
-      signal: state.abort.signal,
+      signal: request.signal,
       delayMs: 350,
       onProgress: function (p) {
+        if (request !== state.abort) return;
         setProgress('Đang xử lý ' + (p.index + 1) + '/' + p.total + '...');
         var line = document.getElementById('aza-ai-progress-line');
         if (line) line.textContent = 'Đang xử lý ' + (p.index + 1) + '/' + p.total + '...';
       },
       onResult: function (r) {
+        if (request !== state.abort) return;
         done++;
         upsertResult(r);
         setProgress('Đã xử lý ' + done + '/' + qs.length + '...');
-        renderReviewBody(qs);
+        renderReviewBody();
       }
-    }).then(function (out) {
+    }).then(function () {
+      if (request !== state.abort) return;
       state.busy = false;
       state.results.sort(function (a, b) { return (a.index || 0) - (b.index || 0); });
       var ok = state.results.filter(function (r) { return r.source !== 'error'; }).length;
@@ -405,6 +429,7 @@
       renderReviewBody();
       updateFooter();
     }).catch(function (e) {
+      if (request !== state.abort) return;
       state.busy = false;
       setStatus(e.message, true);
       setProgress('');
@@ -813,7 +838,8 @@
         var qs = questionsNow();
         if (syncQuestions(qs)) renderReviewBody(qs);
       }, 150);
-    }).observe(document.body, { childList: true, characterData: true, subtree: true });
+    }).observe(document.body, { childList: true, characterData: true, subtree: true,
+      attributes: true, attributeFilter: ['hidden', 'aria-busy', 'aria-hidden', 'src', 'data-sticky-question-id'] });
 
     window.__AZA5_AI_UI__ = {
       toggle: toggle,

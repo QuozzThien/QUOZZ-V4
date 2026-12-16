@@ -363,9 +363,12 @@ test('live: switching steps drops late answers and shows the actual step number'
     const root = w.document.getElementById('aza-ai-root');
     buttonByText(root, 'Phân tích câu đang xem').click();
     await waitFor(() => resolveRequest);
+    const previous = ui.state.abort.signal;
     w.document.querySelector('main button').textContent = 'Câu 5/8';
     w.document.querySelector('app-question-content-box').textContent = 'Tính 5 × 4';
+    await waitFor(() => previous.aborted, 2000, 'observer invalidates previous step');
     resolveRequest(openAIResponse('{"answer":"12"}'));
+    await new Promise(resolve => setImmediate(resolve));
     await waitFor(() => !ui.state.busy);
     assert.equal(visibleCards(root).length, 0);
     resolveRequest = null;
