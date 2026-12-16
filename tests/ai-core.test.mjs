@@ -1,0 +1,896 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
+import { JSDOM } from 'jsdom';
+import ai from '../azota-modules/ai-core.js';
+import { memStorage, jsonResponse, scriptedFetch, openAIResponse, geminiResponse } from './helpers.mjs';
+
+const { _internals: I } = ai;
+
+function freshEnv(overrides = {}) {
+  ai.setEnv({
+    storage: memStorage(),
+    session: memStorage(),
+    fetch: null,
+    crypto: webcrypto,
+    now: () => 1700000000000,
+    document: null,
+    location: null,
+    window: null,
+    ...overrides
+  });
+  return I.env;
+}
+
+const CFG = {
+  provider: 'groq',
+  apiKey: 'gsk_test_mock_key_1234567890',
+  model: '',
+  baseUrl: '',
+  timeoutMs: 45000,
+  maxRetries: 0
+};
+
+/* ------------------------------------------------------------------ */
+/* Config + crypto                                                     */
+/* ------------------------------------------------------------------ */
+
+test('config: save/get roundtrip encrypts API key with AES-GCM', async () => {
+  freshEnv();
+  const saved = await ai.saveConfig({ provider: 'groq', apiKey: 'gsk_test_mock_key_1234567890', model: 'llama-3.3-70b-versatile' });
+  assert.equal(saved.apiKey, 'gsk_test_mock_key_1234567890');
+  assert.equal(saved.model, 'llama-3.3-70b-versatile');
+
+  const rawBlob = JSON.parse(localStorageLike('aza_ai_cfg_v2'));
+  assert.equal(rawBlob.v, 2);
+  assert.ok(rawBlob.iv && rawBlob.data);
+  const rawText = JSON.stringify(rawBlob);
+  assert.ok(!rawText.includes('gsk_test_mock_key'), 'API key must never appear in plaintext in storage');
+  assert.ok(!Buffer.from(rawBlob.data, 'base64').toString('utf8').includes('gsk_test_mock_key'));
+
+  const cfg = await ai.getConfig();
+  assert.equal(cfg.apiKey, 'gsk_test_mock_key_1234567890');
+  assert.equal(cfg.provider, 'groq');
+  assert.equal(cfg.timeoutMs, 45000);
+  assert.equal(cfg.limits.groq, 1000);
+});
+
+function localStorageLike(key) {
+  return I.env.storage.getItem(key);
+}
+
+test('config: persistKey=false keeps key in sessionStorage only', async () => {
+  const env = freshEnv();
+  await ai.saveConfig({ provider: 'groq', apiKey: 'gsk_test_session_key_987654', persistKey: false });
+  const localRaw = env.storage.getItem('aza_ai_cfg_v2');
+  assert.ok(!localRaw.includes('gsk_test_session_key'), 'key must not be in persistent config');
+  assert.equal(JSON.parse(localRaw).v, 2);
+  assert.ok(env.session.getItem('aza_ai_session_v2'), 'encrypted session blob expected');
+
+  const cfg = await ai.getConfig();
+  assert.equal(cfg.apiKey, 'gsk_test_session_key_987654');
+  assert.equal(cfg.persistKey, false);
+
+  // Switching back to persist moves the key to localStorage and clears session.
+  await ai.saveConfig({ persistKey: true });
+  assert.equal(env.session.getItem('aza_ai_session_v2'), null);
+  const cfg2 = await ai.getConfig();
+  assert.equal(cfg2.apiKey, 'gsk_test_session_key_987654');
+  assert.equal(cfg2.persistKey, true);
+});
+
+test('config: clearConfig removes key, non-secure fallback still round-trips', async () => {
+  freshEnv();
+  await ai.saveConfig({ apiKey: 'gsk_test_clear_me_1234' });
+  await ai.clearConfig();
+  const cfg = await ai.getConfig();
+  assert.equal(cfg.apiKey, '');
+  assert.equal(cfg.provider, 'groq');
+
+  // No WebCrypto available: obfuscated v0 blob, still readable (never claimed as encryption).
+  freshEnv({ crypto: null });
+  const saved = await ai.saveConfig({ apiKey: 'sk-test-fallback-123456' });
+  assert.equal(saved.apiKey, 'sk-test-fallback-123456');
+  const blob = JSON.parse(I.env.storage.getItem('aza_ai_cfg_v2'));
+  assert.equal(blob.v, 0);
+  assert.ok(!blob.data.includes('sk-test-fallback'));
+  const cfg2 = await ai.getConfig();
+  assert.equal(cfg2.apiKey, 'sk-test-fallback-123456');
+});
+
+test('config: normalizeConfig clamps values and rejects unknown providers', () => {
+  const c = I.normalizeConfig({ provider: 'nope', timeoutMs: 1, maxRetries: 99, temperature: 9, maxTokens: 1, cacheTtlDays: 999, cacheMax: 1, limits: { groq: -5 } });
+  assert.equal(c.provider, 'groq');
+  assert.equal(c.timeoutMs, 5000);
+  assert.equal(c.maxRetries, 5);
+  assert.equal(c.temperature, 1.5);
+  assert.equal(c.maxTokens, 128);
+  assert.equal(c.cacheTtlDays, 90);
+  assert.equal(c.cacheMax, 20);
+  assert.equal(c.limits.groq, 0);
+  assert.equal(c.limits.openrouter, 50);
+  assert.equal(ai.maskKey('gsk_test_mock_key_1234567890'), 'gsk_••••7890');
+  assert.equal(ai.maskKey('short'), '••••');
+});
+
+/* ------------------------------------------------------------------ */
+/* Provider requests                                                   */
+/* ------------------------------------------------------------------ */
+
+test('buildRequest: groq request shape + image parts', () => {
+  const cfg = I.normalizeConfig(CFG);
+  const req = I.buildRequest(cfg, [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'hello' }
+  ], { images: [{ dataUrl: 'data:image/jpeg;base64,AAAA', base64: 'AAAA', mimeType: 'image/jpeg' }], maxTokens: 200 });
+  assert.equal(req.url, 'https://api.groq.com/openai/v1/chat/completions');
+  assert.equal(req.init.headers.Authorization, 'Bearer ' + CFG.apiKey);
+  assert.equal(req.model, 'llama-3.3-70b-versatile');
+  const body = JSON.parse(req.init.body);
+  assert.equal(body.model, 'llama-3.3-70b-versatile');
+  assert.equal(body.max_tokens, 200);
+  assert.equal(body.stream, false);
+  assert.equal(body.messages[0].content, 'sys', 'system message stays text');
+  assert.ok(Array.isArray(body.messages[1].content), 'user message with images becomes parts array');
+  assert.deepEqual(body.messages[1].content[0], { type: 'text', text: 'hello' });
+  assert.equal(body.messages[1].content[1].image_url.url, 'data:image/jpeg;base64,AAAA');
+});
+
+test('buildRequest: openrouter headers and custom endpoint variants', () => {
+  const or = I.normalizeConfig({ provider: 'openrouter', apiKey: 'sk-or-test-123456' });
+  const r1 = I.buildRequest(or, [{ role: 'user', content: 'hi' }], {});
+  assert.equal(r1.url, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.equal(r1.model, 'openrouter/free');
+  assert.equal(r1.init.headers['HTTP-Referer'], 'https://github.com/QuozzThien/QUOZZ-V4');
+  assert.equal(r1.init.headers['X-Title'], 'Azota Assistant V5');
+  assert.equal(r1.init.headers.Authorization, 'Bearer sk-or-test-123456');
+
+  const custom = I.normalizeConfig({ provider: 'custom', baseUrl: 'https://my-llm.example/v1/chat/completions', model: 'my-model' });
+  const r2 = I.buildRequest(custom, [{ role: 'user', content: 'hi' }], {});
+  assert.equal(r2.url, 'https://my-llm.example/v1/chat/completions', 'should not double-append /chat/completions');
+  assert.equal(r2.init.headers.Authorization, undefined, 'no key is allowed for custom');
+
+  const custom2 = I.normalizeConfig({ provider: 'custom', baseUrl: 'http://localhost:11434/v1/', model: 'llama3' });
+  const r3 = I.buildRequest(custom2, [{ role: 'user', content: 'hi' }], {});
+  assert.equal(r3.url, 'http://localhost:11434/v1/chat/completions');
+  assert.equal(r3.model, 'llama3');
+});
+
+test('buildRequest: gemini endpoint, header and payload', () => {
+  const cfg = I.normalizeConfig({ provider: 'gemini', apiKey: 'AIzaTestMockKey1234567890' });
+  const req = I.buildRequest(cfg, [
+    { role: 'system', content: 'sys rules' },
+    { role: 'user', content: 'question' },
+    { role: 'assistant', content: 'prev' },
+    { role: 'user', content: 'again' }
+  ], { images: [{ dataUrl: 'data:image/png;base64,BBBB', base64: 'BBBB', mimeType: 'image/png' }] });
+  assert.equal(req.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent');
+  assert.equal(req.init.headers['x-goog-api-key'], 'AIzaTestMockKey1234567890');
+  assert.equal(req.init.headers.Authorization, undefined);
+  const body = JSON.parse(req.init.body);
+  assert.equal(body.systemInstruction.parts[0].text, 'sys rules');
+  assert.equal(body.systemInstruction.text, undefined);
+  assert.equal(body.contents.length, 3);
+  assert.equal(body.contents[1].role, 'model');
+  assert.equal(body.contents[0].parts[0].text, 'question');
+  assert.equal(body.contents[0].parts.length, 1, 'older user turn carries no images');
+  assert.equal(body.contents[2].role, 'user');
+  assert.deepEqual(body.contents[2].parts[1], { inline_data: { mime_type: 'image/png', data: 'BBBB' } }, 'images attached to the latest user turn');
+});
+
+test('buildRequest: validation errors', () => {
+  assert.throws(() => I.buildRequest(I.normalizeConfig({ provider: 'groq', apiKey: '' }), [{ role: 'user', content: 'x' }]), (e) => e.code === 'NO_KEY');
+  assert.throws(() => I.buildRequest(I.normalizeConfig({ provider: 'custom', baseUrl: '', model: 'm' }), [{ role: 'user', content: 'x' }]), (e) => e.code === 'NO_BASE_URL');
+  assert.throws(() => I.buildRequest(I.normalizeConfig({ provider: 'custom', baseUrl: 'https://x.example/v1', model: '' }), [{ role: 'user', content: 'x' }]), (e) => e.code === 'NO_MODEL');
+  assert.throws(() => I.buildRequest(I.normalizeConfig({ provider: 'custom', baseUrl: 'http://evil.example/v1', model: 'm' }), [{ role: 'user', content: 'x' }]), (e) => e.code === 'MIXED_CONTENT');
+  assert.throws(() => I.buildRequest(I.normalizeConfig({ provider: 'custom', baseUrl: 'ftp://x.example', model: 'm' }), [{ role: 'user', content: 'x' }]), (e) => e.code === 'BAD_URL');
+});
+
+test('parseProviderResponse: openai + gemini + provider error', () => {
+  const o = I.parseProviderResponse('openai', {
+    model: 'm1',
+    choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 5, completion_tokens: 7, total_tokens: 12 }
+  }, 'fallback');
+  assert.equal(o.text, 'hello');
+  assert.equal(o.model, 'm1');
+  assert.equal(o.usage.totalTokens, 12);
+
+  const o2 = I.parseProviderResponse('openai', { choices: [{ message: { content: '', reasoning: 'think' } }] }, 'fb');
+  assert.equal(o2.text, 'think');
+
+  const g = I.parseProviderResponse('gemini', {
+    modelVersion: 'gemini-2.0-flash',
+    candidates: [{ content: { parts: [{ text: 'a' }, { text: 'b' }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, totalTokenCount: 7 }
+  }, 'fb');
+  assert.equal(g.text, 'ab');
+  assert.equal(g.usage.totalTokens, 7);
+
+  assert.throws(() => I.parseProviderResponse('openai', { error: { message: 'bad key gsk_test_mock_key_1234567890' } }, 'fb'), (e) => e.code === 'PROVIDER_ERROR' && !e.message.includes('gsk_test_mock_key'));
+  assert.throws(() => I.parseProviderResponse('gemini', { promptFeedback: { blockReason: 'SAFETY' } }, 'fb'), (e) => e.code === 'BLOCKED');
+  assert.equal(I.parseProviderResponse('gemini', {}, 'fb').text, '', 'empty candidate handled by caller as EMPTY_TEXT');
+  assert.throws(() => I.parseProviderResponse('openai', null, 'fb'), (e) => e.code === 'EMPTY_RESPONSE');
+});
+
+/* ------------------------------------------------------------------ */
+/* chat: fetch mock, usage, errors, retry, timeout, quota              */
+/* ------------------------------------------------------------------ */
+
+test('chat: success records usage and returns normalized text', async () => {
+  const env = freshEnv();
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"B"}', { total: 123 })]);
+  const res = await ai.chat(CFG, [{ role: 'user', content: 'hi' }], {});
+  assert.equal(res.text, '{"answer":"B"}');
+  assert.equal(res.provider, 'groq');
+  assert.equal(res.usage.totalTokens, 123);
+  assert.equal(res.attempts, 1);
+  const q = ai.quota.summary(I.normalizeConfig(CFG), 'groq');
+  assert.equal(q.used, 1);
+  assert.equal(q.tokens, 123);
+  assert.equal(env.fetch.calls.length, 1);
+  assert.equal(env.fetch.calls[0].url, 'https://api.groq.com/openai/v1/chat/completions');
+});
+
+test('chat: gemini request goes through :generateContent', async () => {
+  const env = freshEnv();
+  env.fetch = scriptedFetch([geminiResponse('{"answer":"A"}')]);
+  const res = await ai.chat({ provider: 'gemini', apiKey: 'AIzaTestMockKey1234567890', maxRetries: 0 }, [{ role: 'user', content: 'hi' }], {});
+  assert.equal(res.text, '{"answer":"A"}');
+  assert.equal(res.provider, 'gemini');
+  assert.match(env.fetch.calls[0].url, /gemini-2\.0-flash:generateContent$/);
+  assert.equal(env.fetch.calls[0].init.headers['x-goog-api-key'], 'AIzaTestMockKey1234567890');
+});
+
+test('chat: HTTP 401 error is translated and redacts key', async () => {
+  const env = freshEnv();
+  env.fetch = scriptedFetch([jsonResponse({ error: { message: 'invalid key ' + CFG.apiKey } }, { status: 401 })]);
+  await assert.rejects(() => ai.chat(CFG, [{ role: 'user', content: 'hi' }], {}), (e) => {
+    assert.equal(e.code, 'HTTP_401');
+    assert.equal(e.status, 401);
+    assert.match(e.message, /API Key không hợp lệ/);
+    assert.ok(!e.message.includes(CFG.apiKey), 'error message must redact the API key');
+    return true;
+  });
+  const q = ai.quota.summary(I.normalizeConfig(CFG), 'groq');
+  assert.equal(q.used, 1);
+  assert.equal(q.errors, 1);
+});
+
+test('chat: HTTP 500 retries once then succeeds', async () => {
+  const env = freshEnv();
+  env.fetch = scriptedFetch([
+    jsonResponse({ error: 'boom' }, { status: 500 }),
+    openAIResponse('ok')
+  ]);
+  const res = await ai.chat({ ...CFG, maxRetries: 1 }, [{ role: 'user', content: 'hi' }], {});
+  assert.equal(res.text, 'ok');
+  assert.equal(res.attempts, 2);
+  assert.equal(env.fetch.calls.length, 2);
+  const q = ai.quota.summary(I.normalizeConfig(CFG), 'groq');
+  assert.equal(q.used, 2, 'each attempt is counted against quota');
+  assert.equal(q.errors, 0);
+});
+
+test('chat: 429 retries with Retry-After, final failure sets cooldown', async () => {
+  const env = freshEnv();
+  env.fetch = scriptedFetch([
+    jsonResponse({ error: { message: 'rate limited' } }, { status: 429, headers: { 'retry-after': '0' } }),
+    openAIResponse('recovered')
+  ]);
+  const res = await ai.chat({ ...CFG, maxRetries: 1 }, [{ role: 'user', content: 'hi' }], {});
+  assert.equal(res.text, 'recovered');
+  assert.equal(env.fetch.calls.length, 2);
+  assert.equal(ai.quota.cooldown('groq'), null);
+
+  // Final failure (no retries): cooldown is set and next call is blocked locally.
+  env.fetch = scriptedFetch([jsonResponse({ error: { message: 'rate limited' } }, { status: 429, headers: { 'retry-after': '120' } })]);
+  await assert.rejects(() => ai.chat({ ...CFG, maxRetries: 2 }, [{ role: 'user', content: 'hi' }], {}), (e) => e.code === 'HTTP_429');
+  const cd = ai.quota.cooldown('groq');
+  assert.ok(cd && cd.ms > 100000, 'cooldown should follow Retry-After');
+  await assert.rejects(() => ai.chat(CFG, [{ role: 'user', content: 'hi' }], {}), (e) => e.code === 'COOLDOWN');
+  assert.equal(env.fetch.calls.length, 1, 'no request while cooling down');
+});
+
+test('chat: timeout aborts request and returns TIMEOUT error', async () => {
+  const env = freshEnv();
+  let aborted = false;
+  env.fetch = (url, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => {
+      aborted = true;
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      reject(err);
+    });
+  });
+  await assert.rejects(
+    () => ai.chat({ ...CFG, timeoutMs: 1000, maxRetries: 0 }, [{ role: 'user', content: 'hi' }], { timeoutMs: 1000 }),
+    (e) => e.code === 'TIMEOUT' && e.retryable === true
+  );
+  assert.equal(aborted, true);
+});
+
+test('chat: network error retries and then surfaces NETWORK', async () => {
+  const env = freshEnv();
+  let n = 0;
+  env.fetch = async () => { n++; throw new TypeError('Failed to fetch'); };
+  await assert.rejects(
+    () => ai.chat({ ...CFG, maxRetries: 1 }, [{ role: 'user', content: 'hi' }], {}),
+    (e) => e.code === 'NETWORK'
+  );
+  assert.equal(n, 2);
+});
+
+test('chat: local quota blocks before calling provider; reset restores', async () => {
+  const env = freshEnv();
+  const cfg = { ...CFG, limits: { ...ai.DEFAULT_LIMITS, groq: 1 } };
+  env.fetch = scriptedFetch([openAIResponse('one')]);
+  await ai.chat(cfg, [{ role: 'user', content: '1' }], {});
+  await assert.rejects(() => ai.chat(cfg, [{ role: 'user', content: '2' }], {}), (e) => e.code === 'QUOTA');
+  assert.equal(env.fetch.calls.length, 1);
+  ai.quota.reset('groq');
+  env.fetch = scriptedFetch([openAIResponse('two')]);
+  const r = await ai.chat(cfg, [{ role: 'user', content: '2' }], {});
+  assert.equal(r.text, 'two');
+});
+
+test('chat: aborted signal rejects without calling fetch', async () => {
+  const env = freshEnv();
+  env.fetch = scriptedFetch([openAIResponse('never')]);
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(() => ai.chat(CFG, [{ role: 'user', content: 'hi' }], { signal: ac.signal }), (e) => e.code === 'ABORTED');
+  assert.equal(env.fetch.calls.length, 0);
+});
+
+test('testConnection returns latency + model; fetchModels lists models', async () => {
+  const env = freshEnv();
+  env.fetch = scriptedFetch([openAIResponse('pong', { model: 'llama-3.3-70b-versatile' })]);
+  const t = await ai.testConnection({ ...CFG });
+  assert.equal(t.ok, true);
+  assert.equal(t.model, 'llama-3.3-70b-versatile');
+  assert.equal(t.reply, 'pong');
+  assert.equal(typeof t.latency, 'number');
+
+  env.fetch = scriptedFetch([jsonResponse({ data: [{ id: 'model-b' }, { id: 'model-a' }, { id: 'model-a' }] })]);
+  const list = await ai.fetchModels({ provider: 'openrouter', apiKey: 'sk-or-test-123456' });
+  assert.deepEqual(list, ['model-a', 'model-b']);
+  assert.match(env.fetch.calls[0].url, /\/models$/);
+
+  env.fetch = scriptedFetch([jsonResponse({ models: [{ name: 'models/gemini-2.0-flash' }, { name: 'models/gemini-2.0-flash-lite' }] })]);
+  const glist = await ai.fetchModels({ provider: 'gemini', apiKey: 'AIzaTestMockKey1234567890' });
+  assert.deepEqual(glist, ['gemini-2.0-flash', 'gemini-2.0-flash-lite']);
+  assert.match(env.fetch.calls[0].url, /\/models\?pageSize=100$/);
+});
+
+/* ------------------------------------------------------------------ */
+/* Cache                                                               */
+/* ------------------------------------------------------------------ */
+
+test('cache: TTL expiry, LRU eviction, clear, stats', () => {
+  let now = 1700000000000;
+  freshEnv({ now: () => now });
+
+  ai.cache.set('a', { v: 1 }, 2, 1);
+  ai.cache.set('b', { v: 2 }, 2, 1);
+  assert.deepEqual(ai.cache.get('a', 1), { v: 1 });
+  now += 1000;
+  ai.cache.set('c', { v: 3 }, 2, 1);
+  assert.equal(ai.cache.get('a', 1), null, 'least recently used entry evicted');
+  assert.deepEqual(ai.cache.get('c', 1), { v: 3 });
+
+  // Reload from storage into a fresh memory cache.
+  now += 1000;
+  ai.cache.set('d', { v: 4 }, 5, 1);
+  ai.setEnv({ now: () => now });
+  assert.deepEqual(ai.cache.get('d', 1), { v: 4 }, 'reads back from localStorage');
+
+  // Expire after TTL (1 day).
+  now += 2 * 86400000;
+  assert.equal(ai.cache.get('d', 1), null);
+  assert.equal(ai.cache.get('b', 1), null);
+
+  ai.cache.set('x', { v: 9 }, 10, 1);
+  assert.equal(ai.cache.stats().entries, 1);
+  assert.ok(ai.cache.stats().bytes > 0);
+  ai.cache.clear();
+  assert.equal(ai.cache.stats().entries, 0);
+});
+
+/* ------------------------------------------------------------------ */
+/* Parsing + normalization                                             */
+/* ------------------------------------------------------------------ */
+
+test('parseAIJSON handles fences, prose, trailing commas, smart quotes', () => {
+  assert.deepEqual(ai.parseAIJSON('```json\n{"answer":"B","confidence":0.9}\n```'), { answer: 'B', confidence: 0.9 });
+  assert.deepEqual(ai.parseAIJSON('Here you go: {"answer":"A",} thanks'), { answer: 'A' });
+  assert.deepEqual(ai.parseAIJSON('{“answer”:“C”}'), { answer: 'C' });
+  assert.deepEqual(ai.parseAIJSON('[{"answer":"D"}]'), { answer: 'D' });
+  assert.equal(ai.parseAIJSON('not json at all'), null);
+  assert.equal(ai.parseAIJSON(''), null);
+});
+
+test('normalizeAIResult: multiple choice variants', () => {
+  const q = {
+    type: 'mc', q: 'Chọn số chẵn',
+    options: [
+      { label: 'A', text: '1' },
+      { label: 'B', text: '2' },
+      { label: 'C', text: '3' },
+      { label: 'D', text: '4' }
+    ]
+  };
+  const r1 = ai.normalizeAIResult({ answer: 'B', confidence: '85%', explanation: 'Vì 2 chia hết cho 2.', steps: 'Bước 1\nBước 2' }, q);
+  assert.equal(r1.ok, true);
+  assert.deepEqual(r1.answer, [1]);
+  assert.equal(r1.answerText, 'B. 2');
+  assert.equal(r1.confidence, 0.85);
+  assert.deepEqual(r1.steps, ['Bước 1', 'Bước 2']);
+
+  assert.deepEqual(ai.normalizeAIResult({ answer: 'A, C' }, q).answer, [0, 2]);
+  assert.deepEqual(ai.normalizeAIResult({ answer: 'Đáp án: D' }, q).answer, [3]);
+  assert.deepEqual(ai.normalizeAIResult({ answer: 2 }, q).answer, [1]);
+  assert.deepEqual(ai.normalizeAIResult({ answer: '4' }, q).answer, [3], 'matches option text');
+  assert.deepEqual(ai.normalizeAIResult({ answers: { A: true, C: true, B: false } }, q).answer, [0, 2]);
+  assert.deepEqual(ai.normalizeAIResult({ answer: ['B', 'D'] }, q).answer, [1, 3]);
+
+  const bad = ai.normalizeAIResult({ answer: 'Z' }, q);
+  assert.equal(bad.ok, false);
+  assert.match(bad.warning, /không trả về đáp án/i);
+  assert.equal(ai.normalizeAIResult(null, q).ok, false);
+});
+
+test('normalizeAIResult: true/false variants', () => {
+  const q = {
+    type: 'tf', q: 'Xét các phát biểu',
+    statements: [
+      { label: 'a', text: 'Phát biểu 1' },
+      { label: 'b', text: 'Phát biểu 2' },
+      { label: 'c', text: 'Phát biểu 3' }
+    ],
+    options: [{ label: 'A', text: 'x' }]
+  };
+  const r1 = ai.normalizeAIResult({
+    statementAnswers: [
+      { label: 'a', value: true },
+      { label: 'b', value: 'Sai' },
+      { label: 'c', value: 1 }
+    ],
+    explanation: 'Giải thích'
+  }, q);
+  assert.equal(r1.ok, true);
+  assert.deepEqual(r1.answer, { a: true, b: false, c: true });
+  assert.match(r1.answerText, /a\. Đúng/);
+  assert.match(r1.answerText, /b\. Sai/);
+
+  const r2 = ai.normalizeAIResult({ answer: { a: 'true', b: 'false', c: 'đúng' } }, q);
+  assert.deepEqual(r2.answer, { a: true, b: false, c: true });
+
+  const r3 = ai.normalizeAIResult({ answer: 'a. Đúng, b. Sai, c. Đúng' }, q);
+  assert.deepEqual(r3.answer, { a: true, b: false, c: true });
+
+  const r4 = ai.normalizeAIResult({ statementAnswers: [true, false, 'true'] }, q);
+  assert.deepEqual(r4.answer, { a: true, b: false, c: true });
+});
+
+test('normalizeAIResult: short answer variants', () => {
+  const q = { type: 'sa', q: 'Tính 1+1', options: [], statements: [] };
+  const r1 = ai.normalizeAIResult({ answer: 2, explanation: '1+1=2' }, q);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.answer, '2');
+  assert.equal(r1.answerText, '2');
+  const r2 = ai.normalizeAIResult({ answers: ['3.14', '3,14'] }, q);
+  assert.equal(r2.answerText, '3.14 | 3,14');
+  const r3 = ai.normalizeAIResult({ answer: '' }, q);
+  assert.equal(r3.ok, false);
+});
+
+test('compareWithOfficial: mc, tf, sa', () => {
+  const q = {
+    type: 'mc',
+    options: [{ label: 'A', text: '1' }, { label: 'B', text: '2' }, { label: 'C', text: '3' }],
+    official: { kind: 'mc', letters: ['B'] }
+  };
+  assert.equal(ai.compareWithOfficial({ answer: [1] }, q).status, 'match');
+  assert.equal(ai.compareWithOfficial({ answer: [2] }, q).status, 'mismatch');
+  assert.equal(ai.compareWithOfficial({ answer: null }, q).status, 'unknown');
+
+  const tf = {
+    type: 'tf',
+    official: { kind: 'tf', values: { a: true, b: false } }
+  };
+  assert.equal(ai.compareWithOfficial({ answer: { a: true, b: false } }, tf).status, 'match');
+  const tfBad = ai.compareWithOfficial({ answer: { a: true, b: true } }, tf);
+  assert.equal(tfBad.status, 'mismatch');
+  assert.match(tfBad.detail, /b: AI Đúng \/ trang Sai/);
+  assert.equal(ai.compareWithOfficial({ answer: {} }, tf).status, 'unknown');
+
+  const sa = { type: 'sa', official: { kind: 'sa', answers: ['3.14', '3,14'] } };
+  assert.equal(ai.compareWithOfficial({ answerText: '3,14' }, sa).status, 'match');
+  assert.equal(ai.compareWithOfficial({ answerText: '3.15' }, sa).status, 'mismatch');
+  assert.equal(ai.compareWithOfficial({ answerText: '' }, sa).status, 'unknown');
+});
+
+test('formatBankAnswer and matchBank', () => {
+  assert.deepEqual(ai.formatBankAnswer({ type: 'mc', opts: ['3', '4'], a: [1] }), { answerText: 'B. 4', answer: [1] });
+  const tf = ai.formatBankAnswer({ type: 'tf', st: [{ t: 'A', v: true }, { t: 'B', v: false }] });
+  assert.deepEqual(tf.answer, { a: true, b: false });
+  assert.match(tf.answerText, /a\. Đúng — A/);
+  assert.deepEqual(ai.formatBankAnswer({ type: 'sa', ans: ['2', 'hai'] }), { answerText: '2 | hai', answer: ['2', 'hai'] });
+
+  const q = { type: 'mc', q: 'Tính 2 + 2 bằng bao nhiêu?', options: [{ label: 'A', text: '3' }, { label: 'B', text: '4' }], statements: [], textForMatch: 'Tính 2 + 2 bằng bao nhiêu? 3 4' };
+  const bank = [
+    { type: 'mc', q: 'Tính 2 + 2 bằng bao nhiêu?', opts: ['3', '4'], a: [1] },
+    { type: 'tf', q: 'Tính 2 + 2 bằng bao nhiêu?', st: [{ t: 'x', v: true }] }
+  ];
+  const apiMock = {
+    rank: () => [{ i: 0, c: 0.96 }],
+    decide: (rk) => rk.map((r) => r.i),
+    getBK: () => bank
+  };
+  const m = ai.matchBank(q, apiMock);
+  assert.equal(m.found, true);
+  assert.equal(m.item, bank[0]);
+  assert.ok(m.similarity > 0.7);
+
+  // type mismatch rejected
+  q.type = 'tf';
+  assert.equal(ai.matchBank(q, apiMock).found, false);
+  q.type = 'mc';
+
+  // low similarity rejects when the engine score is not near-certain
+  const apiLow = { ...apiMock, rank: () => [{ i: 0, c: 0.8 }] };
+  const m2 = ai.matchBank({ ...q, q: 'Một câu hoàn toàn khác biệt về lịch sử Việt Nam thế kỷ 20', textForMatch: 'Một câu hoàn toàn khác biệt về lịch sử Việt Nam thế kỷ 20' }, apiLow);
+  assert.equal(m2.found, false);
+  assert.equal(m2.reason, 'similarity');
+  // near-certain engine score (>= 0.92) is trusted even if option text differs slightly
+  const m3 = ai.matchBank({ ...q, q: 'Một câu hoàn toàn khác biệt về lịch sử Việt Nam thế kỷ 20', textForMatch: 'Một câu hoàn toàn khác biệt về lịch sử Việt Nam thế kỷ 20' }, apiMock);
+  assert.equal(m3.found, true);
+
+  // no engine
+  assert.equal(ai.matchBank(q, null).found, false);
+  assert.equal(ai.matchBank(q, { rank: () => [], decide: () => [], getBK: () => [] }).found, false);
+});
+
+/* ------------------------------------------------------------------ */
+/* DOM extraction (jsdom)                                              */
+/* ------------------------------------------------------------------ */
+
+function reviewDom() {
+  const html = `<!doctype html><html><body>
+    <app-question-for-student-at-review-page data-sticky-question-id="q1">
+      <app-question-content-box>
+        <span>Câu 1: Tính giá trị của </span>
+        <span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">2+2</annotation></semantics></math></span><span class="katex-html">2+2</span></span>
+        <span> bằng bao nhiêu? ID: 12345</span>
+      </app-question-content-box>
+      <div class="answers">
+        <div class="answer"><span class="answer-label">A</span><azt-dynamic-hook>3</azt-dynamic-hook></div>
+        <div class="answer"><span class="answer-label">B</span><azt-dynamic-hook>4</azt-dynamic-hook></div>
+        <div class="answer"><span class="answer-label">C</span><azt-dynamic-hook>5</azt-dynamic-hook></div>
+      </div>
+      <div class="keyText">Đáp án đúng: B</div>
+      <img src="https://cdn.azota.vn/questions/q1.png" alt="hình vẽ" width="320" height="240">
+      <img src="https://cdn.azota.vn/icon/check.png" alt="icon" width="16" height="16">
+    </app-question-for-student-at-review-page>
+
+    <app-question-for-student-at-review-page data-sticky-question-id="q2">
+      <app-question-content-box>Câu 2: Xét các phát biểu sau</app-question-content-box>
+      <div class="answers">
+        <div class="answer"><span class="answer-label">a</span><azt-dynamic-hook>Trái Đất quay quanh Mặt Trời</azt-dynamic-hook></div>
+        <div class="answer"><span class="answer-label">b</span><azt-dynamic-hook>Mặt Trăng tự phát sáng</azt-dynamic-hook></div>
+      </div>
+      <div class="keyText">Đáp án đúng: a. Đúng, b. Sai</div>
+    </app-question-for-student-at-review-page>
+
+    <app-question-for-student-at-review-page data-sticky-question-id="q3">
+      <app-question-content-box>Câu 3: Điền số thích hợp: 7 × 6 = ...</app-question-content-box>
+      <div class="keyText">Đáp án được chấp nhận: 42</div>
+    </app-question-for-student-at-review-page>
+
+    <app-question-for-student-at-review-page data-sticky-question-id="q4">
+      <app-question-content-box>Câu 4: Viết kết quả dạng số thập phân</app-question-content-box>
+      <div class="keyText">Đáp án được chấp nhận</div>
+      <div><span>3.14</span></div>
+      <div>Thí sinh trả lời: 3.14</div>
+    </app-question-for-student-at-review-page>
+  </body></html>`;
+  return new JSDOM(html, { url: 'https://azota.vn/test/answer-test/abc123', pretendToBeVisual: true });
+}
+
+test('dom: isReviewPage detects review routes and blocks live test', () => {
+  freshEnv();
+  assert.equal(ai.isReviewPage({ pathname: '/test/answer-test/abc' }), true);
+  assert.equal(ai.isReviewPage({ pathname: '/test/answer-test' }), true);
+  assert.equal(ai.isReviewPage({ pathname: '/test/123/live' }), false);
+  assert.equal(ai.isReviewPage({ pathname: '/class/123/test/doing' }), false);
+
+  const dom = reviewDom();
+  assert.equal(ai.isReviewPage({ pathname: '/' }, dom.window.document), true, 'review DOM element is enough');
+});
+
+test('dom: extracts MC/TF/SA questions with math, official answers and images', () => {
+  const dom = reviewDom();
+  freshEnv({ document: dom.window.document, location: dom.window.location, window: dom.window });
+  const qs = ai.extractQuestions(dom.window.document);
+  assert.equal(qs.length, 4);
+
+  const [q1, q2, q3, q4] = qs;
+  assert.equal(q1.id, 'q1');
+  assert.equal(q1.type, 'mc');
+  assert.match(q1.q, /\$2\+2\$/, 'KaTeX TeX source is preserved');
+  assert.ok(!/ID:\s*\d+/.test(q1.q), 'question ID stripped');
+  assert.deepEqual(q1.options, [
+    { label: 'A', text: '3' },
+    { label: 'B', text: '4' },
+    { label: 'C', text: '5' }
+  ]);
+  assert.deepEqual(q1.official, { kind: 'mc', letters: ['B'], raw: 'B' });
+  assert.equal(q1.images.length, 1, 'icon image filtered out');
+  assert.equal(q1.images[0].src, 'https://cdn.azota.vn/questions/q1.png');
+  assert.equal(q1.images[0].width, 320);
+
+  assert.equal(q2.type, 'tf');
+  assert.deepEqual(q2.official.values, { a: true, b: false });
+  assert.deepEqual(q2.statements.map((s) => s.label), ['a', 'b']);
+  assert.match(q2.statements[0].text, /Trái Đất/);
+
+  assert.equal(q3.type, 'sa');
+  assert.deepEqual(q3.official, { kind: 'sa', answers: ['42'], raw: '42' });
+  assert.equal(q3.images.length, 0);
+
+  assert.equal(q4.type, 'sa');
+  assert.deepEqual(q4.official.answers, ['3.14']);
+});
+
+test('dom: findCurrentBlock prefers the visible block closest to viewport centre', () => {
+  const dom = reviewDom();
+  const doc = dom.window.document;
+  const blocks = Array.from(doc.querySelectorAll('app-question-for-student-at-review-page'));
+  blocks.forEach((b, i) => {
+    b.getBoundingClientRect = () => ({ top: i * 1000 - 300, bottom: i * 1000 + 400 });
+  });
+  freshEnv({ document: doc, location: dom.window.location, window: dom.window });
+  const win = { innerHeight: 800 };
+  assert.equal(ai.findCurrentBlock(doc, win), blocks[0]);
+  blocks[1].getBoundingClientRect = () => ({ top: 200, bottom: 700 });
+  assert.equal(ai.findCurrentBlock(doc, win), blocks[1]);
+});
+
+test('dom: mathAwareText removes V4/AI UI nodes and renders KaTeX TeX', () => {
+  const dom = new JSDOM(`<div id="x">Hello <span class="katex"><annotation encoding="application/x-tex">x^2</annotation><span class="katex-html">x2</span></span><span class="aza-badge">badge</span><span class="aza-ui">panel</span><script>evil()</script></div>`);
+  freshEnv({ document: dom.window.document.getElementsByTagName('div')[0].ownerDocument });
+  const txt = I.mathAwareText(dom.window.document.getElementById('x'));
+  assert.equal(txt, 'Hello $x^2$');
+});
+
+/* ------------------------------------------------------------------ */
+/* High-level analysis                                                 */
+/* ------------------------------------------------------------------ */
+
+const DOM = reviewDom();
+
+function domEnv() {
+  // window intentionally omitted: jsdom Image cannot load remote URLs offline, and
+  // AI analysis tests should not wait for image fetch timeouts.
+  return freshEnv({ document: DOM.window.document, location: DOM.window.location });
+}
+
+function qFromDom(index = 0) {
+  const doc = DOM.window.document;
+  const blocks = ai.findReviewBlocks(doc);
+  return ai.extractQuestion(blocks[index], index);
+}
+
+function bankApi(items, score = 0.96) {
+  return {
+    rank: () => items.map((_, i) => ({ i, c: score })),
+    decide: (rk) => rk.map((r) => r.i),
+    getBK: () => items
+  };
+}
+
+test('analyzeQuestion: bank-first returns bank answer without calling AI', async () => {
+  const env = domEnv();
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"B"}')]);
+  const q = qFromDom(0);
+  const api = bankApi([{ type: 'mc', q: 'Tính giá trị của 2+2 bằng bao nhiêu?', opts: ['3', '4', '5'], a: [1] }]);
+  const r = await ai.analyzeQuestion(q, { provider: 'groq', apiKey: '', maxRetries: 0 }, { azaApi: api });
+  assert.equal(r.source, 'bank');
+  assert.equal(r.answerText, 'B. 4');
+  assert.equal(r.comparison.status, 'match');
+  assert.equal(env.fetch.calls.length, 0, 'AI must not be called when bank matches');
+});
+
+test('analyzeQuestion: bank match with explainBank calls AI for explanation', async () => {
+  const env = domEnv();
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"B","explanation":"Vì 2+2=4.","steps":["Cộng hai số"],"confidence":0.95}')]);
+  const q = qFromDom(0);
+  const api = bankApi([{ type: 'mc', q: 'Tính giá trị của 2+2 bằng bao nhiêu?', opts: ['3', '4', '5'], a: [1] }]);
+  const r = await ai.analyzeQuestion(q, { ...CFG, cacheTtlDays: 7 }, { azaApi: api, explainBank: true });
+  assert.equal(r.source, 'bank+ai');
+  assert.equal(r.answerText, 'B. 4');
+  assert.equal(r.explanation, 'Vì 2+2=4.');
+  assert.equal(r.provider, 'groq');
+  assert.equal(env.fetch.calls.length, 1);
+  const body = JSON.parse(env.fetch.calls[0].init.body);
+  assert.match(body.messages[1].content, /Đáp án chính thức trên trang: B\. 4/);
+});
+
+test('analyzeQuestion: bank match, no key + explainBank -> warns without throwing', async () => {
+  const env = freshEnv();
+  env.fetch = scriptedFetch([openAIResponse('{}')]);
+  const q = qFromDom(0);
+  const api = bankApi([{ type: 'mc', q: 'Tính giá trị của 2+2 bằng bao nhiêu?', opts: ['3', '4', '5'], a: [1] }]);
+  const r = await ai.analyzeQuestion(q, { provider: 'groq', apiKey: '', maxRetries: 0 }, { azaApi: api, explainBank: true });
+  assert.equal(r.source, 'bank');
+  assert.match(r.warning, /Nhập API Key/);
+  assert.equal(env.fetch.calls.length, 0);
+});
+
+test('analyzeQuestion: falls back to AI, normalizes JSON, caches second call', async () => {
+  const env = domEnv();
+  env.fetch = scriptedFetch([openAIResponse(JSON.stringify({
+    answer: 'B',
+    confidence: 0.92,
+    explanation: '2 + 2 = 4 nên chọn B.',
+    steps: ['Thực hiện phép cộng', 'Đối chiếu đáp án'],
+    notes: 'Kiểm tra lại nếu đề đổi số.'
+  }), { total: 321 })]);
+  const q = qFromDom(0);
+  const api = bankApi([], 0.2);
+  const cfg = { ...CFG, maxRetries: 0 };
+  const r = await ai.analyzeQuestion(q, cfg, { azaApi: api });
+  assert.equal(r.source, 'ai');
+  assert.deepEqual(r.answer, [1]);
+  assert.equal(r.answerText, 'B. 4');
+  assert.equal(r.explanation, '2 + 2 = 4 nên chọn B.');
+  assert.deepEqual(r.steps, ['Thực hiện phép cộng', 'Đối chiếu đáp án']);
+  assert.equal(r.confidence, 0.92);
+  assert.equal(r.comparison.status, 'match');
+  assert.equal(r.cached, false);
+  assert.equal(r.usage.totalTokens, 321);
+  assert.equal(env.fetch.calls.length, 1);
+  const prompt = JSON.parse(env.fetch.calls[0].init.body).messages[1].content;
+  assert.match(prompt, /Tính giá trị/);
+  assert.match(prompt, /B\. 4/);
+  assert.match(prompt, /Loại câu hỏi: trắc nghiệm/);
+
+  // Second call: served from cache, no new fetch.
+  env.fetch = async () => { throw new Error('fetch should not be called again'); };
+  const r2 = await ai.analyzeQuestion(q, cfg, { azaApi: api });
+  assert.equal(r2.cached, true);
+  assert.equal(r2.source, 'ai');
+  assert.equal(r2.explanation, '2 + 2 = 4 nên chọn B.');
+  assert.equal(r2.id, 'q1');
+  assert.deepEqual(r2.options, q.options);
+  assert.equal(ai.quota.summary(I.normalizeConfig(cfg), 'groq').used, 1, 'cache hit saves quota');
+});
+
+test('analyzeQuestion: AI answer mismatch with official is flagged; bad JSON warns', async () => {
+  const env = domEnv();
+  const q = qFromDom(0);
+  const api = bankApi([], 0.1);
+
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"C","confidence":0.8,"explanation":"Sai"}')]);
+  const r = await ai.analyzeQuestion(q, { ...CFG, maxRetries: 0 }, { azaApi: api });
+  assert.equal(r.comparison.status, 'mismatch');
+  assert.equal(r.answerText, 'C. 5');
+
+  env.fetch = scriptedFetch([openAIResponse('Sorry, I cannot help with that.')]);
+  const r2 = await ai.analyzeQuestion({ ...q, id: 'q-raw', q: q.q + ' (câu khác)' }, { ...CFG, maxRetries: 0 }, { azaApi: api, forceAI: true });
+  assert.equal(r2.source, 'ai');
+  assert.equal(r2.answerText, '');
+  assert.match(r2.warning, /không trả về JSON/i);
+  assert.equal(r2.raw, 'Sorry, I cannot help with that.');
+});
+
+test('analyzeQuestion: TF and SA through AI', async () => {
+  const env = domEnv();
+  const api = bankApi([], 0);
+
+  env.fetch = scriptedFetch([openAIResponse('{"statementAnswers":[{"label":"a","value":true},{"label":"b","value":false}],"confidence":0.9,"explanation":"Trái Đất quay quanh Mặt Trời; Mặt Trăng phản xạ ánh sáng."}')]);
+  const rTf = await ai.analyzeQuestion(qFromDom(1), { ...CFG, maxRetries: 0 }, { azaApi: api });
+  assert.equal(rTf.type, 'tf');
+  assert.equal(rTf.comparison.status, 'match');
+  assert.deepEqual(rTf.answer, { a: true, b: false });
+
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"42","confidence":0.99,"explanation":"7 × 6 = 42"}')]);
+  const rSa = await ai.analyzeQuestion(qFromDom(2), { ...CFG, maxRetries: 0 }, { azaApi: api });
+  assert.equal(rSa.type, 'sa');
+  assert.equal(rSa.answerText, '42');
+  assert.equal(rSa.comparison.status, 'match');
+});
+
+test('analyzeQuestion: images are collected as data for vision models', async () => {
+  const env = domEnv();
+  // Force image conversion to use the short data: URL path directly.
+  const dom = new JSDOM(`<!doctype html><body><app-question-for-student-at-review-page data-sticky-question-id="qi">
+    <app-question-content-box>Câu 1: Hình vẽ bên có mấy góc?</app-question-content-box>
+    <img src="data:image/png;base64,iVBORw0KGgo=" alt="hinh" width="200" height="200">
+  </app-question-for-student-at-review-page></body>`, { url: 'https://azota.vn/test/answer-test/x' });
+  env.document = dom.window.document;
+  env.window = dom.window;
+  const q = ai.extractQuestions(dom.window.document)[0];
+  assert.equal(q.images.length, 1);
+  const imgs = await ai.collectImageData(q, 2);
+  assert.equal(imgs.length, 1);
+  assert.equal(imgs[0].mimeType, 'image/png');
+  assert.equal(imgs[0].base64, 'iVBORw0KGgo=');
+
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"4","confidence":0.7,"explanation":"Có 4 góc."}')]);
+  const r = await ai.analyzeQuestion(q, { ...CFG, maxRetries: 0 }, { azaApi: bankApi([], 0) });
+  assert.equal(r.images, 1);
+  const body = JSON.parse(env.fetch.calls[0].init.body);
+  const userContent = body.messages[1].content;
+  assert.ok(Array.isArray(userContent));
+  assert.equal(userContent[1].image_url.url, 'data:image/png;base64,iVBORw0KGgo=');
+});
+
+test('analyzeQuestion: forceAI bypasses bank even when matched', async () => {
+  const env = domEnv();
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"B","confidence":0.5,"explanation":"AI"}')]);
+  const q = qFromDom(0);
+  const api = bankApi([{ type: 'mc', q: 'Tính giá trị của 2+2 bằng bao nhiêu?', opts: ['3', '4', '5'], a: [1] }]);
+  const r = await ai.analyzeQuestion(q, { ...CFG, maxRetries: 0 }, { azaApi: api, forceAI: true });
+  assert.equal(r.source, 'ai');
+});
+
+test('analyzeAll: sequential with progress, stops on QUOTA', async () => {
+  const env = domEnv();
+  const qs = ai.extractQuestions(DOM.window.document);
+  let progress = [];
+  env.fetch = scriptedFetch([
+    openAIResponse('{"answer":"B","confidence":0.9,"explanation":"a"}'),
+    openAIResponse('{"answer":"42","confidence":0.9,"explanation":"b"}')
+  ]);
+  const cfg = { ...CFG, maxRetries: 0, limits: { ...ai.DEFAULT_LIMITS, groq: 2 } };
+  const out = await ai.analyzeAll(qs, cfg, {
+    azaApi: bankApi([], 0),
+    delayMs: 0,
+    onProgress: (p) => progress.push(p.index),
+    onResult: () => {}
+  });
+  assert.equal(out.length, 3, 'stops as soon as quota is exhausted');
+  assert.deepEqual(progress, [0, 1, 2]);
+  assert.equal(out[0].source, 'ai');
+  assert.equal(out[1].source, 'ai');
+  assert.equal(out[2].source, 'error');
+  assert.equal(out[2].code, 'QUOTA');
+  assert.equal(env.fetch.calls.length, 2, 'quota stops further requests');
+});
+
+test('analyzeAll: abort stops loop', async () => {
+  const env = freshEnv();
+  const qs = [0, 1, 2].map((i) => ({ id: 'q' + i, index: i, type: 'sa', q: 'Câu ' + i, options: [], statements: [], official: { kind: '', raw: '' }, images: [] }));
+  const ac = new AbortController();
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"x","explanation":"y"}')]);
+  const out = await ai.analyzeAll(qs, { ...CFG, maxRetries: 0 }, {
+    azaApi: bankApi([], 0), delayMs: 0, signal: ac.signal,
+    onResult: () => ac.abort()
+  });
+  assert.equal(out.length, 1);
+});
+
+test('prompt: buildQuestionPrompt embeds type, options, statements, official', () => {
+  const mc = ai.buildQuestionPrompt(qFromDom(0), { knownAnswer: 'B. 4' });
+  assert.equal(mc[0].role, 'system');
+  assert.match(mc[0].content, /JSON/);
+  assert.match(mc[1].content, /A\. 3/);
+  assert.match(mc[1].content, /B\. 4/);
+  assert.match(mc[1].content, /Đáp án chính thức trên trang: B\. 4/);
+  const tf = ai.buildQuestionPrompt(qFromDom(1), {});
+  assert.match(tf[1].content, /Loại câu hỏi: đúng\/sai/);
+  assert.match(tf[1].content, /a\. Trái Đất quay quanh Mặt Trời/);
+  const sa = ai.buildQuestionPrompt(qFromDom(2), {});
+  assert.match(sa[1].content, /Loại câu hỏi: trả lời ngắn/);
+});
+
+test('no API key hardcoded anywhere in module source', async () => {
+  const { readFileSync } = await import('node:fs');
+  for (const rel of ['../azota-modules/ai-core.js', '../azota-modules/ai-ui.js', '../azota-assistant-v5.js']) {
+    let text;
+    try { text = readFileSync(new URL(rel, import.meta.url), 'utf8'); } catch (e) { continue; }
+    assert.equal(/gsk_[A-Za-z0-9]{20,}|sk-or-v1-[A-Za-z0-9]{20,}|sk-proj-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,}/.test(text), false, `${rel} must not contain a real-looking API key`);
+  }
+});
