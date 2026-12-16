@@ -1,6 +1,5 @@
 /* Azota Assistant V5 — AI panel UI
- * Loads after the unchanged V4 core. Adds a separate AI panel (review +
- * settings + cache) without touching V4's menu, intro, admin or auto engine.
+ * The Auto AI menu bridge applies confirmed answers in opt-in mode only.
  */
 (function () {
   'use strict';
@@ -34,6 +33,9 @@
 
   var els = {};
   var followed = '', followTimer, toastTimer, autoRequest;
+  function bridge() { return window.__AZA4__ && window.__AZA4__.autoAI; }
+  function selecting() { return !!(bridge() && bridge().enabled()); }
+  function following() { return state.cfg && (state.cfg.autoNext || selecting()); }
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -220,6 +222,7 @@
   function showToast(q, result) {
     hideToast();
     var source = result.source === 'bank' ? 'Ngân hàng' : result.cached ? 'AI · Cache' : 'AI';
+    if (result.ai === 'pending' || result.match?.item.ai === 'pending') source += ' · AI chưa xác minh';
     var text = result.answerText || result.warning || 'Chưa có đáp án';
     if (q.type === 'tf' && result.answer) {
       text = q.statements.map(function (s) {
@@ -246,8 +249,17 @@
     return JSON.stringify([location.pathname, q.index, q.id, q.q, q.options, q.statements, q.images.map(function (img) { return img.src; })]);
   }
 
+  var previousStep;
   function currentLive() {
-    return state.cfg && state.cfg.autoNext ? AI.extractCurrentLive(document, window) : null;
+    if (!following()) return null;
+    var q = AI.extractCurrentLive(document, window);
+    if (!q || !AI.currentStep(document)) return q;
+    // A progress counter can change before an unnumbered Angular block.
+    var signature = AI.questionSignature(q);
+    if (previousStep && previousStep.path === location.pathname && previousStep.el === q.el &&
+        previousStep.index !== q.index && previousStep.signature === signature) return null;
+    previousStep = {path: location.pathname, el: q.el, index: q.index, signature: signature};
+    return q;
   }
 
   function followQuestion(q, reset) {
@@ -264,7 +276,7 @@
     if (!key || reset) return;
     // Let Angular finish swapping the content and avoid requests while scrolling.
     followTimer = setTimeout(function () {
-      if (state.cfg.autoNext && !state.busy && followed === key) analyzeCurrent(key);
+      if (following() && !state.busy && followed === key) analyzeCurrent(key);
     }, 65);
   }
 
@@ -278,6 +290,7 @@
     else if (r.source === 'ai') head.appendChild(el('span', 'aza-ai-tag ai', 'AI · ' + pct(r.confidence)));
     else if (r.source === 'error') head.appendChild(el('span', 'aza-ai-tag bad', 'LỖI'));
     if (r.cached) head.appendChild(el('span', 'aza-ai-tag cache', 'CACHE'));
+    if (r.ai === 'pending' || r.match?.item.ai === 'pending') head.appendChild(el('span', 'aza-ai-tag', 'AI · chưa xác minh'));
     card.appendChild(head);
 
     if (r.q) card.appendChild(el('div', 'aza-ai-q', r.q.length > 420 ? r.q.slice(0, 420) + '…' : r.q));
@@ -377,7 +390,7 @@
     var live = qs[0].live;
     els.reviewBody.appendChild(el('div', 'aza-ai-note',
       (live ? 'Chế độ làm bài: ' : 'Chế độ ôn tập: ') + qs.length + ' câu trên trang. Ưu tiên ngân hàng V4.' +
-      (live ? ' AI chỉ đề xuất và giải thích, không tự chọn hay nộp bài.' : ' Câu chưa khớp hoặc độ tương đồng thấp mới gọi AI.')));
+      (live ? (selecting() ? ' Auto AI đang tự chọn. Bạn tự chuyển câu và nộp bài.' : ' AI chỉ đề xuất, không tự chọn hay nộp bài. Bật tự chọn trong AUTO.') : ' Câu chưa khớp hoặc độ tương đồng thấp mới gọi AI.')));
 
     var bCur = btn('🔍 Phân tích câu đang xem', 'primary', function () { analyzeCurrent(); });
     var bAll = btn('⚡ Quét toàn bộ trang (' + qs.length + ' câu)', '', function () { analyzeAllNow(); });
@@ -444,12 +457,23 @@
       if (autoKey) {
         followQuestion(currentLive());
         if (request !== state.abort) return false;
-        autoRequest = null;
       }
       return true;
     }
-    AI.analyzeQuestion(q, cfg, { azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId }).then(function (r) {
+    AI.analyzeQuestion(q, cfg, { azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId }).then(async function (r) {
       if (!stillCurrent()) return;
+      if (autoKey && selecting()) {
+        var applied = await bridge().applyAutoAnswer(q, r, stillCurrent);
+        if (!stillCurrent()) return;
+        if (applied && bridge().reconcile([q])) {
+          state.busy = false;
+          autoRequest = null;
+          setStatus('Đã loại đáp án AI sai.', true);
+          if (state.open) renderReviewBody();
+          return;
+        }
+      }
+      autoRequest = null;
       state.busy = false;
       upsertResult(r);
       if (autoKey) showToast(q, r);
@@ -459,6 +483,7 @@
       updateFooter();
     }).catch(function (e) {
       if (!stillCurrent()) return;
+      autoRequest = null;
       state.busy = false;
       upsertResult({ id: q.id, index: q.index, type: q.type, q: q.q, source: 'error', error: e.message, code: e.code });
       if (autoKey) showToast(q, { warning: 'Chưa tra được. Mở bảng AI để xem chi tiết.' });
@@ -801,7 +826,8 @@
 
   function renderAll() {
     if (!state.cfg) return;
-    followQuestion(currentLive(), true);
+    if (bridge() && AI.isReviewPage(location, document)) bridge().reconcile(questionsNow());
+    followQuestion(currentLive(), !selecting());
     switchTab(state.tab);
     updateFooter();
   }
@@ -918,15 +944,31 @@
     setInterval(syncSplash, 1000);
 
     var refreshTimer, scrollTimer;
+    window.addEventListener('aza-auto-ai', function () {
+      cancelAnalysis();
+      followQuestion(null, true);
+      if (state.cfg) {
+        followQuestion(currentLive(), !selecting());
+        if (state.open) renderReviewBody();
+      }
+    });
     function refresh() {
+      var live = currentLive();
+      if (bridge() && (live || AI.isReviewPage(location, document))) {
+        if (bridge().reconcile(live ? [live] : questionsNow())) {
+          hideToast();
+          state.results = [];
+          if (state.open) renderReviewBody();
+        }
+      }
       if ((state.open && state.tab === 'review') || (state.busy && state.abort !== autoRequest)) {
         var qs = questionsNow();
         if (syncQuestions(qs)) renderReviewBody(qs);
       }
-      followQuestion(currentLive());
+      followQuestion(live);
     }
     window.addEventListener('scroll', function (e) {
-      if (!state.cfg || !state.cfg.autoNext || !AI.isLivePage(location, document)) return;
+      if (!following() || !AI.isLivePage(location, document)) return;
       if (e.target.closest && e.target.closest('.aza-ui')) return;
       clearTimeout(scrollTimer);
       scrollTimer = setTimeout(refresh, 55);
@@ -934,7 +976,7 @@
     new MutationObserver(function (records) {
       if (refreshTimer || !state.cfg) return;
       if (!state.busy && (!state.open || state.tab !== 'review') && !followed &&
-          !(state.cfg.autoNext && AI.isLivePage(location, document))) return;
+          !(following() && AI.isLivePage(location, document)) && !AI.isReviewPage(location, document)) return;
       if (!records.some(function (r) {
         var target = r.target.nodeType === 1 ? r.target : r.target.parentElement;
         if (!target || target.closest('.aza-ui,.aza-splash,.aza-badge')) return false;

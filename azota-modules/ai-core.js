@@ -13,7 +13,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.1.0';
+  var VERSION = '5.2.0';
   var PROMPT_VERSION = 'v5-1';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -532,6 +532,25 @@
     memCache.clear();
     try { if (env.storage) env.storage.removeItem(CACHE_KEY); } catch (e) {}
     return true;
+  }
+
+  function removeCachedAnswers(q) {
+    var store = loadCacheStore();
+    function same(entry) {
+      var result = entry && entry.data;
+      return result && result.q === q.q && result.type === q.type &&
+        questionSignature(result) === questionSignature(q);
+    }
+    memCache.forEach(function (entry, key) { if (same(entry)) memCache.delete(key); });
+    Object.keys(store.entries).forEach(function (key) {
+      if (same(store.entries[key])) delete store.entries[key];
+    });
+    saveCacheStore(store);
+  }
+
+  function questionSignature(q) {
+    var items = q.type === 'mc' ? q.options : q.type === 'tf' ? q.statements : [];
+    return JSON.stringify([q.type, q.q, (items || []).map(function (o) { return o.text; }).sort(), q.imageKey || '']);
   }
 
   function cacheStats() {
@@ -1224,6 +1243,8 @@
     if (!api || typeof api.rank !== 'function' || typeof api.decide !== 'function' || typeof api.getBK !== 'function') {
       return { found: false, reason: 'no-bank', score: 0, similarity: 0 };
     }
+    var exact = api.autoAI && api.autoAI.exact(q);
+    if (exact) return { found: true, item: exact, score: 1, similarity: 1 };
     var text = q.textForMatch || [q.q].concat((q.options || []).map(function (o) { return o.text; }), (q.statements || []).map(function (s) { return s.text; })).join(' ');
     var rk;
     try { rk = api.rank(text); } catch (e) { return { found: false, reason: 'bank-error', score: 0, similarity: 0 }; }
@@ -1234,6 +1255,7 @@
     var bk;
     try { bk = api.getBK(); } catch (e) { bk = []; }
     var item = bk[ids[0]];
+    if (item && item.ai) return { found: false, reason: 'not-exact', score: 0, similarity: 0 };
     if (!item) return { found: false, reason: 'missing', score: top ? top.c : 0, similarity: 0 };
     if (q.type && item.type && q.type !== item.type) return { found: false, reason: 'type', score: top ? top.c : 0, similarity: 0, item: item };
     var score = 0;
@@ -1497,8 +1519,7 @@
       var label = String((row.querySelector('.answer-label') || {}).textContent || '').replace(/[^A-Ha-h]/g, '').toUpperCase() || String.fromCharCode(65 + i);
       var textEl = row.querySelector('azt-dynamic-hook') || row.querySelector('.answer-text') || row;
       var text = mathAwareText(textEl);
-      var re = new RegExp('^' + label + '\\s*[.):]?\\s*', 'i');
-      text = text.replace(re, '').trim();
+      if (textEl === row) text = text.replace(new RegExp('^' + label + '\\s*[.):]?\\s*', 'i'), '').trim();
       return { label: label, text: text };
     }).filter(function (o) { return o.text; });
     var keys = Array.prototype.slice.call(block.querySelectorAll('.keyText')).map(mathAwareText);
@@ -1508,10 +1529,11 @@
     var idEl = block.querySelector('[data-sticky-question-id]');
     var id = block.getAttribute('data-sticky-question-id') || (idEl && idEl.getAttribute('data-sticky-question-id')) || 'idx-' + index;
     var textForMatch = [qText].concat(type === 'tf' ? statements.map(function (s) { return s.text; }) : options.map(function (o) { return o.text; })).join(' ');
+    var images = extractImages(block, content);
     return {
       id: id, index: index, type: type, q: qText,
       options: options, statements: statements, official: official,
-      images: extractImages(block, content), textForMatch: textForMatch, el: block
+      images: images, imageKey: imageKey(images), textForMatch: textForMatch, el: block
     };
   }
 
@@ -1542,6 +1564,10 @@
     return { label: label, text: text };
   }
 
+  function imageKey(images) {
+    return images.map(function (img) { return hashString(img.src); }).join(':');
+  }
+
   function extractLiveQuestion(block, index) {
     if (!block || block.closest('[aria-busy="true"]')) return null;
     var content = block.querySelector(LIVE_CONTENT);
@@ -1555,7 +1581,7 @@
     if (/^(?:đang tải(?: câu hỏi| dữ liệu)?|loading)[\s.…]*$/i.test(qText)) return null;
 
     // True/False rows: nearest container holding exactly two "Đúng"/"Sai" buttons.
-    var tfRows = [];
+    var tfRows = [], pairs = [];
     if (block.querySelectorAll) {
       var dsBtns = Array.prototype.slice.call(block.querySelectorAll('button, [role="button"]')).filter(function (b) {
         return !isUiNode(b) && /^(Đúng|Sai)$/i.test(String(b.textContent || '').trim());
@@ -1576,6 +1602,7 @@
             var txt = prefix ? raw.slice(prefix[0].length).trim() : raw;
             if (txt) {
               used.add(inRow[0]); used.add(inRow[1]);
+              pairs.push(inRow);
               tfRows.push({ label: prefix ? prefix[1].toLowerCase() : String.fromCharCode(97 + tfRows.length), text: txt });
               return;
             }
@@ -1607,7 +1634,8 @@
     return {
       id: id, index: index, type: type, q: qText, live: true,
       options: options, statements: statements, official: { kind: '', raw: '' },
-      images: images, textForMatch: textForMatch, el: block
+      images: images, imageKey: imageKey(images), textForMatch: textForMatch, el: block,
+      controls: type === 'tf' ? pairs : rows
     };
   }
 
@@ -1711,7 +1739,7 @@
 
   function baseResult(q) {
     return {
-      id: q.id, index: q.index, type: q.type, q: q.q,
+      id: q.id, index: q.index, type: q.type, q: q.q, imageKey: q.imageKey,
       options: q.options, statements: q.statements, official: q.official,
       source: '', provider: '', model: '', answer: null, answerText: '',
       explanation: '', steps: [], confidence: 0, notes: '', warning: '',
@@ -1760,7 +1788,7 @@
       var parts = {
         v: PROMPT_VERSION, mode: 'answer', provider: cfg.provider, model: cfg.model || (PROVIDERS[cfg.provider] || {}).defaultModel,
         type: q.type, q: q.q, options: q.options, statements: q.statements,
-        images: images.map(function (i) { return i.hash; })
+        images: images.map(function (i) { return i.hash; }), imageKey: q.imageKey || undefined
       };
       var key = cacheKey(parts);
       var cached = getCached(key, cfg.cacheTtlDays);
@@ -1876,6 +1904,8 @@
     compareWithOfficial: compareWithOfficial,
     formatBankAnswer: formatBankAnswer,
     matchBank: matchBank,
+    questionSignature: questionSignature,
+    alignBankItem: alignBankItem,
     isReviewPage: isReviewPage,
     isLivePage: isLivePage,
     canAnalyze: canAnalyze,
@@ -1905,6 +1935,7 @@
       get: getCached,
       set: setCached,
       clear: clearCache,
+      removeAnswers: removeCachedAnswers,
       stats: cacheStats
     },
     _internals: {

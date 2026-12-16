@@ -1,8 +1,7 @@
-# Azota Assistant V5.1 — AI khi làm bài và ôn tập (QUOZZ-V4)
+# Azota Assistant V5.2 — Auto AI và tra nhanh (QUOZZ-V4)
 
 V5 là bản mở rộng của **Azota Assistant v4.9** trên nhánh `v5-ai`.
-Toàn bộ giao diện, menu, màn mở đầu (intro), hệ thống quản trị và engine tự động của V4 được **giữ nguyên 100%**.
-V5.1 thêm bảng **Phân tích** để tra cứu ngân hàng, xem đáp án đề xuất và lời giải trên trang làm bài từng câu, bài cuộn và trang xem đáp án.
+V5.2 thêm **Auto AI** vào menu AUTO và tăng tốc tra cứu từng câu. Tệp nguồn V4 gốc được giữ nguyên.
 
 > Nhánh `main` vẫn là V4 gốc. Bản V5 nằm ở nhánh `v5-ai` của repo `QuozzThien/QUOZZ-V4`.
 
@@ -11,7 +10,7 @@ V5.1 thêm bảng **Phân tích** để tra cứu ngân hàng, xem đáp án đ�
 Nội dung bookmarklet nằm trong [`bookmarklet-v5.txt`](./bookmarklet-v5.txt) (một dòng, bắt đầu bằng `javascript:`):
 
 ```text
-javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.1.0/azota-assistant-v5.js';document.head.appendChild(s)})();
+javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.2.0/azota-assistant-v5.js';document.head.appendChild(s)})();
 ```
 
 ### PC (Chrome / Edge / Cốc Cốc / Firefox)
@@ -32,9 +31,20 @@ javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();
 3. Mở trang làm bài hoặc ôn tập Azota → chọn bookmark vừa tạo. Trên Chrome di động, thử gõ tên bookmark vào thanh địa chỉ rồi chọn dấu trang trong gợi ý.
 4. Một số trình duyệt mobile chặn bookmarklet `javascript:` (nhất là khi dán vào thanh địa chỉ). Khi đó hãy dùng Chrome/Edge trên PC, hoặc trình duyệt hỗ trợ bookmarklet (Kiwi Browser, Firefox mobile bản hỗ trợ add-on…), hoặc cài Tampermonkey/Violentmonkey rồi thêm script trỏ tới CDN ở trên.
 
-> **Nâng cấp từ V5.0:** thay URL của dấu trang bằng dòng trên, tải lại trang Azota rồi bấm dấu trang. Bản cũ ghim tag `@v5.0.0` nên không tự cập nhật.
+> **Nâng cấp từ V5.0 hoặc V5.1:** thay URL dấu trang bằng dòng trên, tải lại Azota rồi bấm dấu trang. Bản cũ ghim tag nên không tự cập nhật.
 
 ## 2. Sử dụng
+
+### AUTO → Auto AI
+
+1. Cấu hình API Key ở **🤖 → Cấu hình** để xử lý câu chưa có trong ngân hàng.
+2. Mở **AUTO**, dùng khóa Auto V4. Nếu Auto V4 đang chạy, bấm **STOP** trước.
+3. Bấm **Auto AI: Chỉ hiện đáp án** để bật **Auto AI – tự chọn** cho trang hiện tại. Auto AI tra ngay câu đang xem, rồi theo dõi khi chuyển câu hoặc cuộn kể cả khi đóng bảng AI. Trong chế độ này, Auto V4 tạm ngưng. Bạn tự chuyển câu, kiểm tra và nộp bài.
+4. Bấm lại để về chế độ gợi ý. **STOP** hoặc **KHOÁ LẠI** cũng tắt Auto AI và hủy yêu cầu đang chờ. Mỗi lần tải lại trang, AI mặc định chỉ gợi ý.
+
+Auto AI bỏ qua câu đã có bài làm hoặc không xác định rõ điều khiển. Khi xác nhận được lựa chọn trắc nghiệm, các nút đúng/sai hoặc nội dung ô trả lời ngắn, kết quả mới được lưu vào ngân hàng V4 trên thiết bị, gắn nhãn **AI chưa xác minh**. Câu trùng không ghi đè. Nếu Azota hiện **Thử lại** cho câu vừa chọn hoặc đáp án chính thức khác khi mở trang xem đáp án, bản AI chưa xác minh và cache câu sai sẽ bị loại. Đáp án khớp trên trang xem đáp án được đánh dấu `verified`.
+
+**Tra nhanh:** tự tra yêu cầu đáp án ngắn trước. Mở **🤖 → Phân tích → Xem lời giải** khi cần phân tích chi tiết. Tốc độ trả lời còn tùy nhà cung cấp và thời gian tải hình.
 
 ### Phân tích
 
@@ -99,7 +109,7 @@ Tab **Cache**: xem số mục và dung lượng cache, **Xoá cache**, **Đặt 
 - Khi trình duyệt có WebCrypto (HTTPS), key được mã hóa **AES-GCM 256-bit** bằng khóa thiết bị sinh ngẫu nhiên lưu trong `localStorage`; nếu bật "chỉ phiên" thì key chỉ nằm trong `sessionStorage`. Trên ngữ cảnh không an toàn (không có WebCrypto) sẽ dùng che giấu base64 (không phải mã hóa thật) — chỉ nên dùng Azota HTTPS.
 - Key không được ghi log, được che (`[key]`) trong thông báo lỗi; chỉ gửi tới đúng endpoint provider đã chọn.
 - Không dùng chung thiết bị đang lưu key; có thể bấm **Xoá API Key / Xoá toàn bộ cấu hình AI** bất cứ lúc nào.
-- **Bảng AI chỉ hiển thị đề xuất và lời giải.** Bạn tự chọn hoặc nhập đáp án. Tính năng Auto V4 hoạt động độc lập; nếu đã bật tự chạy, hãy tắt trong menu V4 khi muốn tự làm bài.
+- **Chỉ hiện đáp án** là chế độ AI mặc định. Auto V4 có tùy chọn tự chạy riêng; tắt trong AUTO nếu muốn tự làm bài.
 - Khi gọi AI, nội dung câu hỏi, lựa chọn và ảnh nếu bật sẽ được gửi đến nhà cung cấp đã cấu hình. Cache kết quả nằm trong trình duyệt. Tùy chọn tự phân tích khi mở bảng áp dụng cả trên trang làm bài.
 - Nội dung câu hỏi được đóng gói như dữ liệu; prompt yêu cầu AI bỏ qua mọi chỉ dẫn nằm trong đề và không bịa dữ kiện ngoài đề.
 - AI vẫn có thể sai: kết quả có mức độ tin cậy, cảnh báo khi khác đáp án trên trang, và luôn nên đối chiếu với đáp án chính thức/lời giải của giáo viên.
@@ -109,6 +119,7 @@ Tab **Cache**: xem số mục và dung lượng cache, **Xoá cache**, **Đặt 
 
 ```
 azota-modules/ai-core.js   Adapter AI dùng chung (UMD → window.AZA_AI, test được trên Node)
+azota-modules/auto-ai.js   Menu Auto AI, chọn và xác minh, cập nhật ngân hàng V4
 azota-modules/ai-ui.js     Bảng AI nổi (tab Phân tích / Cấu hình / Cache), class .aza-ui
 legacy-v3/v3-new.js        V4 core gốc — KHÔNG sửa (SHA-256 khi dùng LF: 9fc9c16b…7dcd2)
 tools/build-v5.mjs         Ghép ai-core + V4 + ai-ui → azota-assistant-v5.js và bookmarklet-v5.txt

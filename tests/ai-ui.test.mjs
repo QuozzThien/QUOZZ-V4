@@ -70,12 +70,13 @@ const REVIEW_HTML = `<!doctype html><html><head><title>Azota review</title></hea
   </app-question-for-student-at-review-page>
 </body></html>`;
 
-test('bundle: V4 core is embedded verbatim, bookmarklet targets the v5 release tag', () => {
+test('bundle: removing Auto AI hooks restores exact V4, bookmarklet targets the v5 release tag', () => {
   const v4Hash = createHash('sha256').update(V4.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
   assert.equal(v4Hash, V4_SHA256, 'legacy-v3/v3-new.js must stay untouched');
-  assert.ok(BUNDLE.replace(/\r\n/g, '\n').includes(V4.replace(/\r\n/g, '\n')), 'bundle must embed the unchanged V4 source');
-  assert.ok(BUNDLE.indexOf('AI CORE') < BUNDLE.indexOf('V4 CORE (unchanged)'));
-  assert.ok(BUNDLE.indexOf('V4 CORE (unchanged)') < BUNDLE.indexOf('AI UI'));
+  const stripped = BUNDLE.replace(/\r\n/g, '\n').replace(/\/\* V5 hook \*\/[\s\S]*?\/\* end hook \*\//g, '');
+  assert.ok(stripped.includes(V4.replace(/\r\n/g, '\n')), 'no edits beyond the V5 hooks');
+  assert.ok(BUNDLE.indexOf('AI CORE') < BUNDLE.indexOf('V4 CORE'));
+  assert.ok(BUNDLE.indexOf('V4 CORE') < BUNDLE.indexOf('AI UI'));
   const bm = readFileSync(new URL('../bookmarklet-v5.txt', import.meta.url), 'utf8').trim();
   assert.match(bm, /^javascript:/);
   assert.ok(bm.includes(`https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v${VERSION}/azota-assistant-v5.js`));
@@ -471,6 +472,181 @@ test('auto next: fast scrolling to a new question triggers one lookup, not one p
     assert.equal(prompts.length, 1);
     assert.match(w.document.querySelector('.aza-ai-toast').textContent, /Câu 2.*AI.*2/s);
   } finally { w.close(); }
+});
+
+const autoStem = 'Tính giá trị của biểu thức 2 + 2 bằng bao nhiêu?';
+const autoMC = `<app-question-content-box>Câu 1: ${autoStem}</app-question-content-box>
+  <div class="item-answer"><button>B</button><span>4</span></div>
+  <div class="item-answer"><button>A</button><span>3</span></div>`;
+
+async function autoPage(t, { html = autoMC, locked = false, bank = [], accept = true,
+  answer = {answer:'B'}, fetchMock, review = false } = {}) {
+  const calls = [], clicks = [];
+  const dom = makeDom({
+    url: 'https://azota.vn/test/' + (review ? 'answer-test' : 'take-training') + '/abc',
+    html: review ? REVIEW_HTML : `<main><button>Câu 1/8</button><app-question-for-student-at-step-page>${html}</app-question-for-student-at-step-page><button>Nộp bài</button></main>`,
+    fetchMock: async (_, init) => {
+      calls.push(init);
+      return fetchMock ? fetchMock(init) : openAIResponse(JSON.stringify(answer));
+    }
+  });
+  const w = dom.window, doc = w.document;
+  t.after(() => w.close());
+  w.localStorage.setItem('apa_bank', JSON.stringify(bank));
+  w.localStorage.setItem('apa_on', 'false');
+  // Emulate an already unlocked test profile without a production key.
+  const testCode = BUNDLE.replace(/const AUTO_KEY = \{ HASH: '[^']+'/, "const AUTO_KEY = { HASH: 'fixture'");
+  if (!locked) w.localStorage.setItem('apa_key_h', JSON.stringify('fixture'));
+  doc.querySelector('main')?.addEventListener('click', e => {
+    clicks.push(e.target.textContent);
+    if (accept) e.target.classList.add('selected-answer');
+  });
+  runBundle(dom, testCode);
+  await waitFor(() => w.__AZA5_AI_UI__?.state.cfg);
+  const ui = w.__AZA5_AI_UI__;
+  ui.state.cfg.apiKey = 'gsk_fixture';
+  const mode = buttonByText(doc, 'Auto AI');
+  assert.ok(mode, 'mode in AUTO menu');
+  return {w, doc, ui, mode, calls, clicks, bank: () => JSON.parse(w.localStorage.getItem('apa_bank'))};
+}
+
+test('Auto AI: locked AUTO cannot select, even on a direct click', async t => {
+  const p = await autoPage(t, {locked:true});
+  p.mode.click();
+  await sleep(250);
+  assert.deepEqual(p.clicks, []);
+  assert.equal(p.calls.length, 0);
+  assert.equal(p.bank().length, 0);
+});
+
+test('Auto AI: shuffled MC confirmed once, tagged in V4, then discarded with wrong cache', async t => {
+  const p = await autoPage(t);
+  p.mode.click();
+  await waitFor(() => p.bank().length, 1500, 'saved choice');
+  assert.deepEqual(p.clicks, ['B']);
+  assert.equal(p.bank()[0].ai, 'pending');
+  assert.deepEqual(p.bank()[0].a, [0]);
+  assert.equal(p.w.__AZA4__.getBK().length, 1);
+  assert.match(p.doc.querySelector('.aza-ai-toast').textContent, /chưa xác minh/i);
+  assert.equal(p.w.AZA_AI.cache.stats().entries, 1);
+  assert.ok(buttonByText(p.doc,'START').disabled);
+  p.doc.querySelector('main button:last-child').textContent = 'Thử lại';
+  await waitFor(() => !p.bank().length, 1500, 'removed incorrect entry');
+  assert.equal(p.w.AZA_AI.cache.stats().entries, 0);
+  assert.equal(p.w.__AZA4__.getBK().length, 0);
+  assert.equal(p.clicks.filter(x => x === 'Nộp bài').length, 0);
+});
+
+test('Auto AI: reuse bank on shuffled labels without API call or duplicate', async t => {
+  const bank = [{type:'mc',q:autoStem,opts:['3','4'],a:[1]}];
+  const p = await autoPage(t, {bank});
+  p.mode.click();
+  await waitFor(() => p.clicks.length);
+  assert.deepEqual(p.clicks, ['B']);
+  assert.equal(p.calls.length, 0);
+  assert.deepEqual(p.bank(), bank);
+});
+
+test('Auto AI: a delayed step update must not assign the old stem to a new step', async t => {
+  const p = await autoPage(t, {html:'<app-question-content-box>Tính ba nhân bốn</app-question-content-box><input>', answer:{answer:'12'}});
+  p.mode.click();
+  await waitFor(() => p.bank().length === 1);
+  const input = p.doc.querySelector('main input');
+  input.value = '';
+  p.doc.querySelector('main button').textContent = 'Câu 2/8';
+  await sleep(320);
+  assert.equal(input.value, '');
+  p.doc.querySelector('app-question-content-box').textContent = 'Tính sáu cộng sáu';
+  await waitFor(() => p.bank().length === 2, 1600, 'applied new content');
+  assert.equal(input.value,'12');
+});
+
+test('Auto AI: changing a draft while waiting prevents overwriting the user', async t => {
+  let finish;
+  const p = await autoPage(t, {html:'<app-question-content-box>Tính ba nhân bốn</app-question-content-box><input>',
+    fetchMock: () => new Promise(resolve => {finish=resolve;})});
+  p.mode.click();
+  await waitFor(() => finish);
+  const input = p.doc.querySelector('main input');
+  input.value = 'draft';
+  finish(openAIResponse('{"answer":"12"}'));
+  await waitFor(() => !p.ui.state.busy);
+  assert.equal(input.value,'draft');
+  assert.equal(p.bank().length,0);
+});
+
+test('Auto AI: a retry control unrelated to this exercise is not a grade', async t => {
+  const p = await autoPage(t);
+  p.doc.body.insertAdjacentHTML('beforeend','<aside><button>Thử lại</button></aside>');
+  p.mode.click();
+  await waitFor(() => p.clicks.length && !p.ui.state.busy);
+  assert.equal(p.bank().length,1);
+});
+
+test('Auto AI: short answer fires input and stores the complete signed value', async t => {
+  const p = await autoPage(t, {html:'<app-question-content-box>2 − 9 = ?</app-question-content-box><input>',answer:{answer:'-7'}});
+  const input = p.doc.querySelector('main input');
+  let typed;
+  input.addEventListener('input', () => { typed = input.value; });
+  p.mode.click();
+  await waitFor(() => p.bank().length, 1500, 'saved input');
+  assert.equal(typed, '-7');
+  assert.equal(p.bank()[0].ai, 'pending');
+  assert.equal(p.w.__AZA4__.getBK()[0].ans[0], '-7');
+});
+
+test('Auto AI: true/false binds to statement labels and confirms every row', async t => {
+  const p = await autoPage(t, {html:`<app-question-content-box>Xét các phát biểu sau đây</app-question-content-box>
+    <div>b. Trăng phát sáng<button>Đúng</button><button>Sai</button></div>
+    <div>a. Trái đất quay<button>Đúng</button><button>Sai</button></div>`,
+    answer:{statementAnswers:{a:true,b:false}}});
+  p.mode.click();
+  await waitFor(() => p.bank().length, 1500, 'saved true/false');
+  assert.deepEqual(p.clicks,['Sai','Đúng']);
+  assert.equal(p.bank()[0].ai,'pending');
+  assert.deepEqual(p.bank()[0].stmts.map(s=>s.v),[false,true]);
+});
+
+for (const stop of ['STOP', 'KHOÁ LẠI', 'change']) {
+  test(`Auto AI: ${stop} prevents a late response from clicking`, async t => {
+    let finish;
+    const p = await autoPage(t, {fetchMock: () => new Promise(resolve => {finish=resolve;})});
+    p.mode.click();
+    await waitFor(() => finish);
+    if (stop === 'change') p.doc.querySelector('main button').textContent = 'Câu 2/8';
+    else buttonByText(p.doc,stop).click();
+    finish(openAIResponse('{"answer":"B"}'));
+    await sleep(230);
+    assert.deepEqual(p.clicks,[]);
+    assert.equal(p.bank().length,0);
+  });
+}
+
+for (const [name, opts] of [
+  ['existing answer',{html:autoMC.replace('<button>A','<button aria-pressed="true">A')}],
+  ['ambiguous labels',{html:autoMC.replace('>A<','>B<')}],
+  ['invalid AI label',{answer:{answer:'B,H'}}],
+  ['unconfirmed click',{accept:false}]
+]) {
+  test(`Auto AI: ${name} cannot pollute bank`, async t => {
+    const p = await autoPage(t, opts);
+    p.mode.click();
+    await waitFor(() => !p.doc.querySelector('.aza-ai-toast').hidden, 1500);
+    assert.deepEqual(p.clicks, opts.accept === false ? ['B'] : []);
+    assert.equal(p.bank().length,0);
+  });
+}
+
+test('Auto AI: review verifies shuffled options and removes only wrong pending entries', async t => {
+  const other = {type:'sa',q:'Câu hỏi riêng trong kho của tôi',answers:['100']};
+  const p = await autoPage(t, {review:true,bank:[
+    {type:'mc',q:autoStem,opts:['4','3'],a:[0],ai:'pending'},
+    {type:'sa',q:'Kết quả của phép nhân 7 × 6 là bao nhiêu?',answers:['41'],ai:'pending'}, other
+  ]});
+  await waitFor(() => p.bank().length === 2, 1500, 'review processed');
+  assert.equal(p.bank()[0].ai,'verified');
+  assert.deepEqual(p.bank()[1],other);
+  assert.equal(p.calls.length,0);
 });
 
 test('page without questions: AI analysis buttons are hidden', async () => {
