@@ -4,9 +4,8 @@
  * Browser: window.AZA_AI
  * Node:    module.exports = AZA_AI (used by tests with mock fetch/storage)
  *
- * Safety boundary: AI analysis is only used on the answer-review page
- * (`/test/answer-test/`). The module never writes Azota's answer payload,
- * never clicks submit buttons and never changes the existing V4 auto engine.
+ * Safety boundary: AI only reads the page DOM to suggest answers/explanations
+ * (review + live test pages). It never clicks, fills inputs or submits.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(root);
@@ -14,7 +13,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.0.0';
+  var VERSION = '5.1.0';
   var PROMPT_VERSION = 'v5-1';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -1188,6 +1187,25 @@
     return { answerText: ans.join(' | '), answer: ans };
   }
 
+  // Azota can shuffle the options and statements independently of the question.
+  // Ambiguous or missing text is not enough evidence to reuse a bank label.
+  function alignBankItem(q, item) {
+    if (!q.live || item.type === 'sa') return item;
+    var mc = item.type === 'mc';
+    var page = mc ? q.options : q.statements;
+    var bank = mc ? item.opts : item.st;
+    if (!bank || !page.length || page.length !== bank.length) return null;
+    function key(s) { return String(s).normalize('NFC').replace(/\s+/g, ' ').trim(); }
+    var keys = bank.map(function (o) { return key(mc ? o : o.t); });
+    var order = page.map(function (o) { return keys.indexOf(key(o.text)); });
+    if (order.includes(-1) || new Set(order).size !== page.length) return null;
+    if (!mc) return Object.assign({}, item, { st: order.map(function (i) { return bank[i]; }) });
+    return Object.assign({}, item, {
+      opts: page.map(function (o) { return o.text; }),
+      a: item.a.map(function (i) { return order.indexOf(i); })
+    });
+  }
+
   function matchBank(q, api) {
     api = api || (root && root.__AZA4__);
     if (!api || typeof api.rank !== 'function' || typeof api.decide !== 'function' || typeof api.getBK !== 'function') {
@@ -1209,11 +1227,13 @@
     (rk || []).forEach(function (r) { if (r.i === ids[0]) score = r.c; });
     var similarity = jaccard(q.q, item.q);
     if (similarity < 0.45 && score < 0.92) return { found: false, reason: 'similarity', score: score, similarity: similarity, item: item };
+    item = alignBankItem(q, item);
+    if (!item) return { found: false, reason: 'options', score: score, similarity: similarity };
     return { found: true, item: item, score: score, similarity: similarity, ids: ids };
   }
 
   /* ------------------------------------------------------------------ */
-  /* DOM extraction (review page only)                                   */
+  /* DOM extraction (review + live test pages)                           */
   /* ------------------------------------------------------------------ */
 
   function isReviewPage(loc, doc) {
@@ -1226,10 +1246,81 @@
     return false;
   }
 
+  function isLivePage(loc, doc) {
+    loc = loc || env.location;
+    doc = doc || env.document;
+    var path = String(loc && loc.pathname || '');
+    if (/\/test\/(?:take|take-training|do|lam-bai|practice)(?:\/|$)/i.test(path)) return true;
+    if (doc && doc.querySelector) {
+      if (doc.querySelector('[azt-track-service^="take-training"]')) return true;
+      if (doc.querySelector('app-question-for-student-at-step-page, app-question-for-student-at-full-test, app-question-answer-view-for-student-at-step-page, app-question-answer-view-for-student-at-full-test')) return true;
+    }
+    return false;
+  }
+
+  function canAnalyze(loc, doc) {
+    loc = loc || env.location;
+    doc = doc || env.document;
+    return isReviewPage(loc, doc) || isLivePage(loc, doc);
+  }
+
   function findReviewBlocks(doc) {
     doc = doc || env.document;
     if (!doc || !doc.querySelectorAll) return [];
     return Array.prototype.slice.call(doc.querySelectorAll('app-question-for-student-at-review-page'));
+  }
+
+  function isUiNode(el) {
+    return !!(el && el.closest && el.closest('.aza-ui,.aza-badge,.aza-splash'));
+  }
+
+  function currentStep(doc) {
+    for (var b of doc.querySelectorAll('button')) {
+      if (isUiNode(b)) continue;
+      var m = /^Câu\s*(\d+)\s*\/\s*(\d+)$/i.exec(b.textContent.trim());
+      if (m && +m[1] > 0 && +m[1] <= +m[2]) return +m[1];
+    }
+    return 0;
+  }
+
+  var LIVE_CONTENT = 'app-question-content-box, .question-content, .question-text, .question-title';
+  var LIVE_CONTROLS = '.list-answer, .item-answer, .answers, input:not([type=hidden]), textarea, app-question-answer-view-for-student-at-step-page, app-question-answer-view-for-student-at-full-test';
+
+  function findLiveBlocks(doc) {
+    doc = doc || env.document;
+    if (!doc || !doc.body || !isLivePage(doc.location, doc)) return [];
+    var wrapper = 'app-question-for-student-at-step-page, app-question-for-student-at-full-test';
+    var blocks = Array.from(doc.querySelectorAll(wrapper)).filter(function (el) {
+      return !isUiNode(el) && !el.querySelector(wrapper);
+    });
+    // Without a known wrapper, use the smallest ancestor containing both
+    // the question and its controls. Never fall back to the entire app.
+    if (!blocks.length) {
+      var anchors = Array.from(doc.querySelectorAll(LIVE_CONTENT)).filter(function (el) {
+        return !isUiNode(el) && !el.parentElement.closest(LIVE_CONTENT);
+      });
+      if (!anchors.length) {
+        var w = doc.createTreeWalker(doc.body, 4), n;
+        while ((n = w.nextNode())) {
+          if (!/^\s*Câu\s*\d+\s*$/i.test(n.nodeValue)) continue;
+          var p = n.parentElement;
+          if (!isUiNode(p) && !p.closest('script,style,textarea,button,nav')) anchors.push(p);
+        }
+      }
+      anchors.forEach(function (anchor) {
+        for (var el = anchor; el && !el.matches('body,app-root'); el = el.parentElement) {
+          if (!el.querySelector(LIVE_CONTROLS)) continue;
+          if (!anchors.some(function (other) { return other !== anchor && el.contains(other); })) blocks.push(el);
+          break;
+        }
+      });
+    }
+    var step = blocks.length === 1 ? currentStep(doc) : 0;
+    return blocks.map(function (el, i) {
+      var label = el.querySelector('.question-head') || el.querySelector(LIVE_CONTENT) || el;
+      var m = /^\s*Câu\s*(\d+)/i.exec(label.textContent);
+      return { el: el, no: step || (m && +m[1]) || i + 1 };
+    });
   }
 
   function mathAwareText(el) {
@@ -1398,15 +1489,118 @@
     };
   }
 
+  function readLiveOption(row, i) {
+    var label = '';
+    var lblEl = row.querySelector && row.querySelector('.answer-label');
+    if (lblEl) label = String(lblEl.textContent || '').replace(/[^A-Ha-h]/g, '').toUpperCase();
+    var letterBtn = null;
+    if (row.querySelectorAll) {
+      var btns = Array.prototype.slice.call(row.querySelectorAll('button, [role="button"]'));
+      for (var k = 0; k < btns.length; k++) {
+        if (/^\s*[A-H]\s*$/i.test(String(btns[k].textContent || ''))) { letterBtn = btns[k]; break; }
+      }
+    }
+    if (!label && letterBtn) label = String(letterBtn.textContent || '').trim().toUpperCase();
+    if (!label) label = String.fromCharCode(65 + i);
+
+    var clone = row.cloneNode(true);
+    clone.querySelectorAll('.aza-badge,.aza-ui,.aza-splash,script,style,noscript').forEach(function (x) { x.remove(); });
+    // Remove only single-letter picker buttons/labels; keep buttons that hold the option text.
+    clone.querySelectorAll('button, [role="button"], .answer-label').forEach(function (b) {
+      var t = String(b.textContent || '').replace(/\s+/g, ' ').trim();
+      if (/^[A-H][.):]?$/i.test(t)) b.remove();
+    });
+    var text = mathAwareText(clone);
+    if (!letterBtn && !lblEl) text = text.replace(/^[A-H]\s*[.):]\s*/i, '');
+    if (!text && clone.querySelector('img')) text = '[Hình ' + label + ']';
+    return { label: label, text: text };
+  }
+
+  function extractLiveQuestion(block, index) {
+    if (!block) return null;
+    var content = block.querySelector(LIVE_CONTENT);
+    var qText = content ? mathAwareText(content) : '';
+    if (!qText) {
+      var clone = block.cloneNode(true);
+      clone.querySelectorAll(LIVE_CONTROLS + ',button,[role="button"],.aza-badge,.aza-ui,.aza-splash,script,style,noscript,.keyText,header,nav').forEach(function (x) { x.remove(); });
+      qText = mathAwareText(clone);
+    }
+    qText = qText.replace(/^Câu\s*\d+\s*[:.)-]?\s*/i, '').replace(/\bID\s*:\s*\d+\b/ig, '').trim();
+
+    // True/False rows: nearest container holding exactly two "Đúng"/"Sai" buttons.
+    var tfRows = [];
+    if (block.querySelectorAll) {
+      var dsBtns = Array.prototype.slice.call(block.querySelectorAll('button, [role="button"]')).filter(function (b) {
+        return !isUiNode(b) && /^(Đúng|Sai)$/i.test(String(b.textContent || '').trim());
+      });
+      var used = new Set();
+      dsBtns.forEach(function (b) {
+        if (used.has(b)) return;
+        var a = b.parentElement;
+        while (a && a !== block.parentElement) {
+          var inRow = Array.prototype.slice.call(a.querySelectorAll('button, [role="button"]')).filter(function (x) {
+            return !isUiNode(x) && /^(Đúng|Sai)$/i.test(String(x.textContent || '').trim());
+          });
+          if (inRow.length === 2) {
+            var rc = a.cloneNode(true);
+            rc.querySelectorAll('button,[role="button"],.aza-badge,.aza-ui,.aza-splash,script,style,noscript').forEach(function (x) { x.remove(); });
+            var txt = mathAwareText(rc).replace(/^[a-dA-D]\s*[.):]\s*/, '').trim();
+            if (txt) {
+              used.add(inRow[0]); used.add(inRow[1]);
+              tfRows.push(txt);
+              return;
+            }
+          }
+          if (inRow.length > 2) break;
+          a = a.parentElement;
+        }
+      });
+    }
+
+    // Multiple-choice option rows: live .item-answer first, then review-like .answers .answer.
+    var rows = Array.prototype.slice.call(block.querySelectorAll('.item-answer'));
+    if (!rows.length) rows = Array.prototype.slice.call(block.querySelectorAll('.answers .answer'));
+    var mcOptions = rows.map(function (row, i) { return readLiveOption(row, i); }).filter(function (o) { return !!o.text; });
+
+    var type = tfRows.length ? 'tf' : mcOptions.length >= 2 ? 'mc' : 'sa';
+    var images = extractImages(block, content);
+    if (!qText && images.length) qText = 'Đọc câu hỏi trong hình.';
+
+    var statements = type === 'tf' ? tfRows.map(function (t, i) { return { label: 'abcd'[i] || ('s' + i), text: t }; }) : [];
+    var options = type === 'tf'
+      ? statements.map(function (s, i) { return { label: String.fromCharCode(65 + i), text: s.text }; })
+      : mcOptions;
+
+    var idEl = block.querySelector && block.querySelector('[data-sticky-question-id]');
+    var textForMatch = [qText].concat(type === 'tf' ? statements.map(function (s) { return s.text; }) : options.map(function (o) { return o.text; })).join(' ');
+    var id = block.getAttribute('data-sticky-question-id') || (idEl && idEl.getAttribute('data-sticky-question-id')) || ('live-' + index + '-' + hashString(textForMatch));
+    return {
+      id: id, index: index, type: type, q: qText, live: true,
+      options: options, statements: statements, official: { kind: '', raw: '' },
+      images: images, textForMatch: textForMatch, el: block
+    };
+  }
+
   function extractQuestions(doc) {
-    return findReviewBlocks(doc).map(function (b, i) { return extractQuestion(b, i); }).filter(function (q) { return q && q.q; });
+    doc = doc || env.document;
+    var reviewBlocks = findReviewBlocks(doc);
+    if (reviewBlocks.length) return reviewBlocks.map(function (b, i) { return extractQuestion(b, i); }).filter(function (q) { return q && q.q; });
+    return findLiveBlocks(doc).map(function (b) { return extractLiveQuestion(b.el, b.no - 1); }).filter(function (q) { return q && q.q; });
   }
 
   function findCurrentBlock(doc, win) {
     doc = doc || env.document;
     win = win || env.window || root;
     var blocks = findReviewBlocks(doc);
-    if (!blocks.length) return null;
+    if (!blocks.length) {
+      var live = findLiveBlocks(doc);
+      if (!live.length) return null;
+      var step = currentStep(doc);
+      var hit = step && live.find(function (b) { return b.no === step; });
+      if (hit) return hit.el;
+      blocks = live.map(function (b) { return b.el; });
+    }
+
     var vh = (win && win.innerHeight) || 800;
     var best = null, bestScore = Infinity;
     blocks.forEach(function (b) {
@@ -1522,13 +1716,12 @@
     return imagesP.then(function (images) {
       var key = cacheKey({
         v: PROMPT_VERSION, mode: 'answer', provider: cfg.provider, model: cfg.model || (PROVIDERS[cfg.provider] || {}).defaultModel,
-        type: q.type, q: normText(q.q), options: (q.options || []).map(function (o) { return normText(o.text); }),
-        statements: (q.statements || []).map(function (s) { return normText(s.text); }),
+        type: q.type, q: q.q, options: q.options, statements: q.statements,
         images: images.map(function (i) { return i.hash; })
       });
       var cached = getCached(key, cfg.cacheTtlDays);
       if (cached) {
-        return Object.assign({}, baseResult(q), cached, { cached: true, id: q.id, index: q.index, q: q.q, options: q.options, statements: q.statements, official: q.official, comparison: cached.comparison || compareWithOfficial(cached, q) });
+        return Object.assign({}, cached, { cached: true, id: q.id, index: q.index, q: q.q, options: q.options, statements: q.statements, official: q.official, comparison: compareWithOfficial(cached, q) });
       }
       var messages = buildQuestionPrompt(q, {});
       return chat(cfg, messages, {
@@ -1635,9 +1828,13 @@
     formatBankAnswer: formatBankAnswer,
     matchBank: matchBank,
     isReviewPage: isReviewPage,
+    isLivePage: isLivePage,
+    canAnalyze: canAnalyze,
     findReviewBlocks: findReviewBlocks,
+    findLiveBlocks: findLiveBlocks,
     extractQuestions: extractQuestions,
     extractQuestion: extractQuestion,
+    extractLiveQuestion: extractLiveQuestion,
     findCurrentBlock: findCurrentBlock,
     analyzeQuestion: analyzeQuestion,
     analyzeAll: analyzeAll,

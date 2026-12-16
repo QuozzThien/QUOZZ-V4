@@ -1,8 +1,8 @@
 {
   "name": "quozz-v4-azota-assistant",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "private": true,
-  "description": "Azota Assistant V5 (QUOZZ-V4 + AI review module)",
+  "description": "Azota Assistant V5 (QUOZZ-V4 + AI for practice and review)",
   "scripts": {
     "build:v5": "node tools/build-v5.mjs",
     "check": "node --check azota-modules/ai-core.js && node --check azota-modules/ai-ui.js && node --check azota-assistant-v5.js && node --check legacy-v3/v3-new.js",

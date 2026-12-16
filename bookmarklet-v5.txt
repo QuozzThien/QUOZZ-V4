@@ -1,1 +1,1 @@
-javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.0.0/azota-assistant-v5.js';document.head.appendChild(s)})();
+javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.1.0/azota-assistant-v5.js';document.head.appendChild(s)})();

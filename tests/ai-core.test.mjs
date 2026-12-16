@@ -665,6 +665,194 @@ test('dom: mathAwareText removes V4/AI UI nodes and renders KaTeX TeX', () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* Live test pages (làm bài)                                           */
+/* ------------------------------------------------------------------ */
+
+function liveDom(html, url = 'https://azota.vn/test/take/abc') {
+  return new JSDOM(`<!doctype html><html><body>${html}</body></html>`, { url, pretendToBeVisual: true });
+}
+
+const LIVE_HTML = `
+  <app-question-for-student-at-full-test data-sticky-question-id="L1">
+    <div class="question-head">Câu 1</div>
+    <app-question-content-box>Câu 1: Tính giá trị của biểu thức 2 + 2?</app-question-content-box>
+    <app-question-answer-view-for-student-at-full-test>
+      <div class="list-answer">
+        <div class="item-answer"><button type="button">A</button><span>3</span><span class="aza-badge aza-b-ok">✓ ĐÚNG</span></div>
+        <div class="item-answer"><button type="button">B</button><span>4</span></div>
+      </div>
+    </app-question-answer-view-for-student-at-full-test>
+    <span class="aza-ui">Bảng AI không được lẫn vào đề</span>
+  </app-question-for-student-at-full-test>
+  <app-question-for-student-at-full-test data-sticky-question-id="L2">
+    <app-question-content-box>Câu 2: Xét các phát biểu sau</app-question-content-box>
+    <div class="list-answer">
+      <div class="tf-row"><span>Trái Đất quay quanh Mặt Trời</span><button type="button">Đúng</button><button type="button">Sai</button></div>
+      <div class="tf-row"><span>Mặt Trăng tự phát sáng</span><button type="button">Đúng</button><button type="button">Sai</button></div>
+    </div>
+  </app-question-for-student-at-full-test>
+  <app-question-for-student-at-full-test data-sticky-question-id="L3">
+    <app-question-content-box>Câu 3: Điền số thích hợp: 7 × 6 = ...</app-question-content-box>
+    <app-question-answer-view-for-student-at-full-test><input type="text" class="answer-input"></app-question-answer-view-for-student-at-full-test>
+  </app-question-for-student-at-full-test>`;
+
+test('dom: live page detection and extraction (MC, TF, SA) without official answers', () => {
+  freshEnv();
+  assert.equal(ai.isReviewPage({ pathname: '/test/take/abc' }), false);
+  assert.equal(ai.isLivePage({ pathname: '/test/take/abc' }), true);
+  assert.equal(ai.isLivePage({ pathname: '/test/take-training/abc' }), true);
+  assert.equal(ai.isLivePage({ pathname: '/class/123' }), false);
+  assert.equal(ai.canAnalyze({ pathname: '/test/take/abc' }), true);
+  assert.equal(ai.canAnalyze({ pathname: '/class/123' }), false);
+
+  const dom = liveDom(LIVE_HTML);
+  freshEnv({ document: dom.window.document, location: dom.window.location, window: dom.window });
+  assert.equal(ai.canAnalyze(dom.window.location, dom.window.document), true);
+  const qs = ai.extractQuestions(dom.window.document);
+  assert.equal(qs.length, 3);
+
+  const [q1, q2, q3] = qs;
+  assert.equal(q1.id, 'L1');
+  assert.equal(q1.type, 'mc');
+  assert.equal(q1.q, 'Tính giá trị của biểu thức 2 + 2?');
+  assert.deepEqual(q1.options, [{ label: 'A', text: '3' }, { label: 'B', text: '4' }]);
+  assert.equal(q1.official.kind, '', 'live page has no official answer yet');
+  assert.ok(!/ĐÚNG/.test(q1.q + JSON.stringify(q1.options)), 'V4 badges and AI UI text are excluded');
+  assert.ok(!/Bảng AI/.test(q1.q));
+
+  assert.equal(q2.id, 'L2');
+  assert.equal(q2.type, 'tf');
+  assert.deepEqual(q2.statements, [
+    { label: 'a', text: 'Trái Đất quay quanh Mặt Trời' },
+    { label: 'b', text: 'Mặt Trăng tự phát sáng' }
+  ]);
+
+  assert.equal(q3.id, 'L3');
+  assert.equal(q3.type, 'sa');
+  assert.equal(q3.q, 'Điền số thích hợp: 7 × 6 = ...');
+});
+
+test('dom: live V4-style blocks with "Câu N" headers and .item-answer rows', () => {
+  const dom = liveDom(`
+    <div class="qblock">
+      <span>Câu 1</span>
+      <p>Thủ đô của Việt Nam là gì?</p>
+      <div class="list-answer">
+        <div class="item-answer"><button type="button">A</button><span>Hà Nội</span></div>
+        <div class="item-answer"><button type="button">B</button><span>Thành phố Hồ Chí Minh</span></div>
+      </div>
+    </div>`);
+  freshEnv({ document: dom.window.document, location: dom.window.location, window: dom.window });
+  const qs = ai.extractQuestions(dom.window.document);
+  assert.equal(qs.length, 1);
+  assert.equal(qs[0].type, 'mc');
+  assert.equal(qs[0].q, 'Thủ đô của Việt Nam là gì?');
+  assert.deepEqual(qs[0].options, [
+    { label: 'A', text: 'Hà Nội' },
+    { label: 'B', text: 'Thành phố Hồ Chí Minh' }
+  ]);
+  assert.equal(qs[0].official.kind, '');
+});
+
+test('dom: live step-practice page fallback and current question from progress button', () => {
+  const dom = liveDom(`
+    <div azt-track-service="take-training-1">
+      <button type="button">Câu 1/5</button>
+      <app-question-content-box>Câu 1: Kết quả của 7 × 6?</app-question-content-box>
+      <div class="list-answer">
+        <div class="item-answer"><button type="button">A</button><span>40</span></div>
+        <div class="item-answer"><button type="button">B</button><span>42</span></div>
+      </div>
+      <button type="button">Kiểm tra</button>
+    </div>`, 'https://azota.vn/test/take/step-1');
+  freshEnv({ document: dom.window.document, location: dom.window.location, window: dom.window });
+  const qs = ai.extractQuestions(dom.window.document);
+  assert.equal(qs.length, 1);
+  assert.equal(qs[0].type, 'mc');
+  assert.equal(qs[0].q, 'Kết quả của 7 × 6?');
+  assert.deepEqual(qs[0].options, [{ label: 'A', text: '40' }, { label: 'B', text: '42' }]);
+  assert.ok(qs[0].el.contains(dom.window.document.querySelector('.list-answer')) ||
+    dom.window.document.querySelector('.list-answer').contains(qs[0].el), 'fallback block wraps the question');
+  assert.equal(ai.findCurrentBlock(dom.window.document, dom.window), qs[0].el);
+});
+
+test('dom: findCurrentBlock on live practice picks the block matching "Câu X/Y"', () => {
+  const dom = liveDom(`
+    <button type="button">Câu 2/3</button>
+    <app-question-for-student-at-step-page data-sticky-question-id="S1">
+      <app-question-content-box>Câu 1: Một cộng một?</app-question-content-box>
+      <div class="list-answer"><div class="item-answer"><button>A</button><span>1</span></div><div class="item-answer"><button>B</button><span>2</span></div></div>
+    </app-question-for-student-at-step-page>
+    <app-question-for-student-at-step-page data-sticky-question-id="S2">
+      <app-question-content-box>Câu 2: Hai cộng hai?</app-question-content-box>
+      <div class="list-answer"><div class="item-answer"><button>A</button><span>3</span></div><div class="item-answer"><button>B</button><span>4</span></div></div>
+    </app-question-for-student-at-step-page>
+    <app-question-for-student-at-step-page data-sticky-question-id="S3">
+      <app-question-content-box>Câu 3: Ba cộng ba?</app-question-content-box>
+      <div class="list-answer"><div class="item-answer"><button>A</button><span>5</span></div><div class="item-answer"><button>B</button><span>6</span></div></div>
+    </app-question-for-student-at-step-page>`, 'https://azota.vn/test/take/step-2');
+  const doc = dom.window.document;
+  freshEnv({ document: doc, location: dom.window.location, window: dom.window });
+  const blocks = Array.from(doc.querySelectorAll('app-question-for-student-at-step-page'));
+  // Viewport says block 1 is closest to the centre, but progress button says "Câu 2/3".
+  blocks[0].setAttribute('data-sticky-question-id', '2'); // database IDs are not question numbers
+  blocks.forEach((b, i) => { b.getBoundingClientRect = () => ({ top: i === 0 ? 100 : -3000, bottom: i === 0 ? 700 : -2000 }); });
+  assert.equal(ai.findCurrentBlock(doc, dom.window), blocks[1]);
+});
+
+test('analyzeQuestion: live question (no official) uses bank-first then AI fallback', async () => {
+  const dom = liveDom(LIVE_HTML);
+  const doc = dom.window.document;
+  const env = freshEnv({ document: doc, location: dom.window.location, fetch: scriptedFetch([]) });
+  const q = ai.extractQuestions(doc)[0];
+
+  const api = bankApi([{ type: 'mc', q: 'Tính giá trị của biểu thức 2 + 2?', opts: ['3', '4'], a: [1] }]);
+  const bank = await ai.analyzeQuestion(q, { provider: 'groq', apiKey: '', maxRetries: 0 }, { azaApi: api });
+  assert.equal(bank.source, 'bank');
+  assert.equal(bank.answerText, 'B. 4');
+  assert.equal(bank.comparison.status, 'unknown');
+  assert.equal(env.fetch.calls.length, 0);
+
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"B","confidence":0.9,"explanation":"2+2=4"}')]);
+  const res = await ai.analyzeQuestion(q, { provider: 'groq', apiKey: 'gsk_test_live', maxRetries: 0, sendImages: false }, {});
+  assert.equal(res.source, 'ai');
+  assert.equal(res.answerText, 'B. 4');
+  assert.equal(res.comparison.status, 'unknown');
+  assert.equal(env.fetch.calls.length, 1);
+  const reviewed = await ai.analyzeQuestion({ ...q, official: { kind: 'mc', letters: ['B'] } }, CFG);
+  assert.equal(reviewed.comparison.status, 'match');
+  assert.equal(env.fetch.calls.length, 1);
+});
+
+test('live: skip loading screens and exclude account details around a single question', () => {
+  const dom = liveDom('<app-root><header>Thông tin tài khoản</header><main>Đang tải...</main></app-root>');
+  const doc = dom.window.document;
+  freshEnv({ document: doc, location: dom.window.location });
+  assert.deepEqual(ai.extractQuestions(doc), []);
+  doc.querySelector('main').innerHTML = `<span>Câu 7</span><p>Chọn tên</p>
+    <div class="item-answer"><button>A</button>An</div>
+    <div class="item-answer"><button>B</button>Bình</div>`;
+  const [q] = ai.extractQuestions(doc);
+  assert.equal(q.q, 'Chọn tên');
+  assert.deepEqual(q.options.map(o => o.text), ['An', 'Bình']);
+  assert.equal(q.index, 6);
+});
+
+test('live: shuffled options and nested true/false controls follow page order', async () => {
+  const dom = liveDom(LIVE_HTML.replaceAll('<button type="button">Đúng</button><button type="button">Sai</button>',
+    '<div><button>Đúng</button><button>Sai</button></div>'));
+  freshEnv({ document: dom.window.document, location: dom.window.location });
+  const [mc, tf] = ai.extractQuestions(dom.window.document);
+  const r = await ai.analyzeQuestion(mc, CFG, { azaApi: bankApi([{ type: 'mc', q: mc.q, opts: ['4', '3'], a: [0] }]) });
+  assert.equal(r.answerText, 'B. 4');
+  assert.equal(tf.type, 'tf');
+  const t = await ai.analyzeQuestion(tf, CFG, { azaApi: bankApi([{ type: 'tf', q: tf.q, st: [
+    { t: 'Mặt Trăng tự phát sáng', v: false }, { t: 'Trái Đất quay quanh Mặt Trời', v: true }
+  ] }]) });
+  assert.deepEqual(t.answer, { a: true, b: false });
+});
+
+/* ------------------------------------------------------------------ */
 /* High-level analysis                                                 */
 /* ------------------------------------------------------------------ */
 

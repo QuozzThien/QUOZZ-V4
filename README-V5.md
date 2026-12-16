@@ -1,8 +1,8 @@
-# Azota Assistant V5 — AI ôn tập (QUOZZ-V4)
+# Azota Assistant V5.1 — AI khi làm bài và ôn tập (QUOZZ-V4)
 
 V5 là bản mở rộng của **Azota Assistant v4.9** trên nhánh `v5-ai`.
 Toàn bộ giao diện, menu, màn mở đầu (intro), hệ thống quản trị và engine tự động của V4 được **giữ nguyên 100%**.
-V5 chỉ thêm một mô-đun AI riêng để **tra cứu / giải thích câu hỏi trong chế độ ôn tập (trang xem đáp án)**.
+V5.1 thêm bảng **Phân tích** để tra cứu ngân hàng, xem đáp án đề xuất và lời giải trên trang làm bài từng câu, bài cuộn và trang xem đáp án.
 
 > Nhánh `main` vẫn là V4 gốc. Bản V5 nằm ở nhánh `v5-ai` của repo `QuozzThien/QUOZZ-V4`.
 
@@ -11,7 +11,7 @@ V5 chỉ thêm một mô-đun AI riêng để **tra cứu / giải thích câu h
 Nội dung bookmarklet nằm trong [`bookmarklet-v5.txt`](./bookmarklet-v5.txt) (một dòng, bắt đầu bằng `javascript:`):
 
 ```text
-javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.0.0/azota-assistant-v5.js';document.head.appendChild(s)})();
+javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.1.0/azota-assistant-v5.js';document.head.appendChild(s)})();
 ```
 
 ### PC (Chrome / Edge / Cốc Cốc / Firefox)
@@ -19,33 +19,33 @@ javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();
 1. Tạo bookmark mới (Ctrl+D hoặc vào Bookmark Manager → Add new bookmark).
 2. Đặt tên bất kỳ, ví dụ `Azota V5 AI`.
 3. Dán toàn bộ nội dung `bookmarklet-v5.txt` vào ô **URL**.
-4. Mở Azota → vào trang ôn tập / xem đáp án (`.../test/answer-test/...`).
+4. Mở Azota → vào bài luyện tập, bài cuộn hoặc trang xem đáp án.
 5. Bấm bookmark:
    - Lần đầu: hiện màn mở đầu + menu V4 như cũ; một nút **🤖** xuất hiện ở góc dưới bên phải (nút này bị ẩn khi màn mở đầu V4 đang hiện để không phá intro).
-   - Bấm lại bookmark: V4 mở/đóng menu như cũ; AI panel cũng tự bật/tắt.
+   - Bấm lại bookmark: mở/đóng bảng AI.
 6. Chạm vào màn mở đầu để vào menu V4, sau đó bấm nút **🤖** để mở bảng AI.
 
 ### Mobile (Chrome / Edge / Cốc Cốc…)
 
 1. Tạo bookmark cho trang bất kỳ (nút ★ trên thanh địa chỉ) rồi vào **Bookmarks / Dấu trang** → sửa bookmark đó.
 2. Xóa URL cũ, dán toàn bộ nội dung `bookmarklet-v5.txt` vào ô URL và lưu.
-3. Mở trang ôn tập Azota → mở Dấu trang → chọn bookmark vừa tạo.
+3. Mở trang làm bài hoặc ôn tập Azota → chọn bookmark vừa tạo. Trên Chrome di động, thử gõ tên bookmark vào thanh địa chỉ rồi chọn dấu trang trong gợi ý.
 4. Một số trình duyệt mobile chặn bookmarklet `javascript:` (nhất là khi dán vào thanh địa chỉ). Khi đó hãy dùng Chrome/Edge trên PC, hoặc trình duyệt hỗ trợ bookmarklet (Kiwi Browser, Firefox mobile bản hỗ trợ add-on…), hoặc cài Tampermonkey/Violentmonkey rồi thêm script trỏ tới CDN ở trên.
 
-> **Lưu ý phiên bản & cache jsDelivr:** bookmarklet trỏ vào tag phát hành `@v5.0.0` (bất biến, jsDelivr phục vụ ổn định). Mã nguồn mới nhất nằm ở nhánh `v5-ai`; khi có bản cập nhật sẽ phát hành tag mới kèm bookmarklet mới. Nếu muốn thử trực tiếp nhánh/commit, thay `@v5.0.0` bằng `@v5-ai` hoặc commit hash (ví dụ `@693d509`) — lưu ý CDN có thể cache nhánh mới vài giờ.
+> **Nâng cấp từ V5.0:** thay URL của dấu trang bằng dòng trên, tải lại trang Azota rồi bấm dấu trang. Bản cũ ghim tag `@v5.0.0` nên không tự cập nhật.
 
 ## 2. Sử dụng
 
-### Ôn tập
+### Phân tích
 
-Chỉ hoạt động trên trang xem đáp án/ôn tập (`/test/answer-test/...` hoặc trang có khối `app-question-for-student-at-review-page`). Trong bài đang làm/luyện tập trực tiếp, bảng AI **không chạy phân tích** để không can thiệp bài làm.
+Vào **🤖 → Cấu hình**, chọn nhà cung cấp, nhập key rồi bấm **Kiểm tra kết nối**. Mở **Phân tích** khi đề tải xong. Nếu chưa nhập key, bạn vẫn có thể tra cứu ngân hàng.
 
-- **🔍 Phân tích câu đang xem**: lấy câu gần giữa màn hình nhất và phân tích.
-- **⚡ Quét toàn bộ trang**: phân tích lần lượt từng câu (có thể bấm **■ Dừng** giữa chừng).
+- **🔍 Phân tích câu đang xem**: ưu tiên chỉ báo “Câu X/Y” khi làm từng câu; với bài cuộn, đưa câu cần xem vào giữa màn hình.
+- **⚡ Quét toàn bộ trang**: phân tích lần lượt các câu Azota đã tải vào trang (có thể bấm **■ Dừng**). Nếu trang chỉ tải một câu, chuyển câu rồi bấm phân tích lại.
 - Kết quả mỗi câu gồm:
   - Nguồn: `NGÂN HÀNG` (khớp kho đáp án V4), `NGÂN HÀNG + AI` (khớp kho và có AI giải thích), hoặc `AI` (câu chưa khớp kho / độ tương đồng thấp).
   - Đáp án đề xuất (trắc nghiệm A/B/C/D, đúng/sai từng phát biểu a/b/c/d, trả lời ngắn số/đơn vị/cụm từ).
-  - Đối chiếu với **đáp án chính thức trên trang**: ✓ khớp hoặc ⚠ khác (kèm chi tiết).
+  - Khi ôn tập có đáp án chính thức: ✓ khớp hoặc ⚠ khác (kèm chi tiết).
   - Lời giải, các bước, lưu ý, số ảnh đã gửi, nguồn/model/thời gian phản hồi.
   - Nút **Copy** (copy câu hỏi + đáp án + lời giải), **Tới câu** (cuộn tới câu trên trang).
   - Với câu khớp ngân hàng: nút **🤖 Giải thích bằng AI** (chỉ hiện khi đã có API Key) hoặc bật tự động trong Cấu hình.
@@ -96,7 +96,8 @@ Tab **Cache**: xem số mục và dung lượng cache, **Xoá cache**, **Đặt 
 - Khi trình duyệt có WebCrypto (HTTPS), key được mã hóa **AES-GCM 256-bit** bằng khóa thiết bị sinh ngẫu nhiên lưu trong `localStorage`; nếu bật "chỉ phiên" thì key chỉ nằm trong `sessionStorage`. Trên ngữ cảnh không an toàn (không có WebCrypto) sẽ dùng che giấu base64 (không phải mã hóa thật) — chỉ nên dùng Azota HTTPS.
 - Key không được ghi log, được che (`[key]`) trong thông báo lỗi; chỉ gửi tới đúng endpoint provider đã chọn.
 - Không dùng chung thiết bị đang lưu key; có thể bấm **Xoá API Key / Xoá toàn bộ cấu hình AI** bất cứ lúc nào.
-- **Chỉ giải thích / đề xuất đáp án trong chế độ ôn tập.** Module không ghi vào `attemptContent`/`userInput`, không định nghĩa `applyAnswers`, không bấm nộp bài, không sửa response của Azota và không thay đổi engine tự động của V4.
+- **Bảng AI chỉ hiển thị đề xuất và lời giải.** Bạn tự chọn hoặc nhập đáp án. Tính năng Auto V4 hoạt động độc lập; nếu đã bật tự chạy, hãy tắt trong menu V4 khi muốn tự làm bài.
+- Khi gọi AI, nội dung câu hỏi, lựa chọn và ảnh nếu bật sẽ được gửi đến nhà cung cấp đã cấu hình. Cache kết quả nằm trong trình duyệt. Tùy chọn tự phân tích khi mở bảng áp dụng cả trên trang làm bài.
 - Nội dung câu hỏi được đóng gói như dữ liệu; prompt yêu cầu AI bỏ qua mọi chỉ dẫn nằm trong đề và không bịa dữ kiện ngoài đề.
 - AI vẫn có thể sai: kết quả có mức độ tin cậy, cảnh báo khi khác đáp án trên trang, và luôn nên đối chiếu với đáp án chính thức/lời giải của giáo viên.
 - Ảnh câu hỏi (tối đa 2) chỉ được gửi khi bật tùy chọn và model hỗ trợ vision; ảnh từ domain khác cần CORS cho phép canvas đọc ảnh, nếu không sẽ bị bỏ qua.
@@ -105,13 +106,13 @@ Tab **Cache**: xem số mục và dung lượng cache, **Xoá cache**, **Đặt 
 
 ```
 azota-modules/ai-core.js   Adapter AI dùng chung (UMD → window.AZA_AI, test được trên Node)
-azota-modules/ai-ui.js     Bảng AI nổi (tab Ôn tập / Cấu hình / Cache), class .aza-ui
-legacy-v3/v3-new.js        V4 core gốc — KHÔNG sửa (sha256 2c692c5b…fc67)
+azota-modules/ai-ui.js     Bảng AI nổi (tab Phân tích / Cấu hình / Cache), class .aza-ui
+legacy-v3/v3-new.js        V4 core gốc — KHÔNG sửa (SHA-256 khi dùng LF: 9fc9c16b…7dcd2)
 tools/build-v5.mjs         Ghép ai-core + V4 + ai-ui → azota-assistant-v5.js và bookmarklet-v5.txt
 azota-assistant-v5.js      Bundle phân phối qua CDN (không chứa key)
 tests/ai-core.test.mjs     Test provider, mã hóa, cache, quota, parse, trích xuất DOM, phân tích
 tests/ai-ui.test.mjs       Test tích hợp jsdom: V4 còn nguyên + luồng AI panel + guard
-bookmarklet-v5.txt         Bookmarklet một dòng trỏ CDN tag phát hành v5.0.0
+bookmarklet-v5.txt         Bookmarklet một dòng trỏ CDN tag phát hành theo package.json
 ```
 
 Lệnh:
@@ -123,12 +124,12 @@ npm run check        # node --check các file JS
 npm test             # toàn bộ test mock (không gọi mạng, không dùng key thật)
 ```
 
-Luồng dữ liệu: `extractQuestions` (chỉ đọc DOM trang ôn tập) → `matchBank` (ưu tiên `__AZA4__`) → nếu cần: `analyzeQuestion` → `chat` (retry/timeout/quota/cooldown) → `parseAIJSON` → `normalizeAIResult` → `compareWithOfficial` → cache → hiển thị.
+Luồng dữ liệu: `extractQuestions` (đọc DOM) → `analyzeQuestion` → `matchBank` (ưu tiên `__AZA4__`) → nếu cần: cache hoặc `chat` (retry/timeout/quota/cooldown) → `parseAIJSON` → `normalizeAIResult` → `compareWithOfficial` → hiển thị.
 
 ## 6. Giới hạn đã biết
 
 - Bộ test dùng **mock fetch + key giả**; chưa kiểm chứng đầu-cuối với key thật của từng provider (cần key của bạn để thử).
 - Tên model mặc định (nhất là `gemini-2.0-flash`, `openrouter/free`) có thể bị provider đổi/thay thế theo thời gian; dùng nút tải danh sách model hoặc nhập tay.
-- Cấu trúc DOM trang ôn tập Azota có thể thay đổi; khi đó cần cập nhật bộ trích xuất trong `ai-core.js` và chạy lại test/build.
+- Kiểm thử dùng mẫu DOM mô phỏng. Nếu giao diện Azota khác mẫu hoặc đề chưa tải, bảng có thể báo “Chưa thấy câu hỏi”.
 - Một số trình duyệt mobile hạn chế bookmarklet `javascript:`; xem hướng dẫn ở mục 1.
 - V4 vẫn tự nạp `display.js` từ CDN cũ như bản gốc (không thay đổi).

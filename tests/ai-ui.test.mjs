@@ -7,7 +7,8 @@ import { jsonResponse, openAIResponse } from './helpers.mjs';
 
 const BUNDLE = readFileSync(new URL('../azota-assistant-v5.js', import.meta.url), 'utf8');
 const V4 = readFileSync(new URL('../legacy-v3/v3-new.js', import.meta.url), 'utf8').replace(/^\uFEFF/, '');
-const V4_SHA256 = '2c692c5bf15311fef159987c8b75a6b8fcd648103c99790674b263382974fc67';
+const V4_SHA256 = '9fc9c16bbd6f5b75d69a7362264bbd327288c5c4fec186bb942f504d5477dcd2';
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn, timeout = 5000, label = 'condition') {
@@ -70,14 +71,14 @@ const REVIEW_HTML = `<!doctype html><html><head><title>Azota review</title></hea
 </body></html>`;
 
 test('bundle: V4 core is embedded verbatim, bookmarklet targets the v5 release tag', () => {
-  const v4Hash = createHash('sha256').update(V4, 'utf8').digest('hex');
+  const v4Hash = createHash('sha256').update(V4.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
   assert.equal(v4Hash, V4_SHA256, 'legacy-v3/v3-new.js must stay untouched');
-  assert.ok(BUNDLE.includes(V4), 'bundle must embed the unchanged V4 source');
+  assert.ok(BUNDLE.replace(/\r\n/g, '\n').includes(V4.replace(/\r\n/g, '\n')), 'bundle must embed the unchanged V4 source');
   assert.ok(BUNDLE.indexOf('AI CORE') < BUNDLE.indexOf('V4 CORE (unchanged)'));
   assert.ok(BUNDLE.indexOf('V4 CORE (unchanged)') < BUNDLE.indexOf('AI UI'));
   const bm = readFileSync(new URL('../bookmarklet-v5.txt', import.meta.url), 'utf8').trim();
   assert.match(bm, /^javascript:/);
-  assert.match(bm, /https:\/\/cdn\.jsdelivr\.net\/gh\/QuozzThien\/QUOZZ-V4@v5\.0\.0\/azota-assistant-v5\.js/);
+  assert.ok(bm.includes(`https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v${VERSION}/azota-assistant-v5.js`));
   assert.match(bm, /__AZA5_AI_UI__/);
 });
 
@@ -122,11 +123,10 @@ test('integration: V4 intact + AI panel flow on a review page', async () => {
 
     // --- AI shell ---
     const ai = w.AZA_AI;
-    assert.equal(ai.VERSION, '5.0.0');
+    assert.equal(ai.VERSION, VERSION);
     const root = w.document.getElementById('aza-ai-root');
     assert.ok(root);
     assert.ok(root.classList.contains('aza-ui'));
-    assert.equal(w.document.querySelectorAll('.aza-badge').length >= 0, true);
     assert.equal(root.style.visibility, 'hidden', 'AI UI hidden while V4 intro is visible');
 
     // End splash (user taps intro) -> AI FAB becomes visible.
@@ -178,7 +178,7 @@ test('integration: V4 intact + AI panel flow on a review page', async () => {
     assert.equal(root.querySelectorAll('#aza-ai-models option').length, 2);
 
     // --- Review tab: bank-first ---
-    buttonByText(root, 'Ôn tập').click();
+    buttonByText(root, 'Phân tích').click();
     const loaded = v4.loadBank([{ type: 'mc', q: 'Tính giá trị của biểu thức 2 + 2 bằng bao nhiêu?', opts: ['3', '4'], a: ['B'] }]);
     assert.equal(loaded, 1);
     const callsBeforeBank = calls.length;
@@ -260,8 +260,128 @@ test('guard: bundle does nothing on non-azota.vn hosts', async () => {
   }
 });
 
-test('guard: AI review tab is disabled outside the answer-review page', async () => {
-  const dom = makeDom({ url: 'https://azota.vn/test/123/live', html: '<!doctype html><html><body><div id="app">Đang làm bài</div></body></html>' });
+test('live test page: AI suggests answers without clicking or filling anything on the page', async () => {
+  const LIVE_HTML = `<!doctype html><html><body>
+    <app-question-for-student-at-full-test data-sticky-question-id="L1">
+      <app-question-content-box>Câu 1: Tính giá trị của biểu thức 2 + 2?</app-question-content-box>
+      <app-question-answer-view-for-student-at-full-test>
+        <div class="list-answer">
+          <div class="item-answer"><button type="button" class="opt-a">A</button><span>3</span></div>
+          <div class="item-answer"><button type="button" class="opt-b">B</button><span>4</span></div>
+        </div>
+      </app-question-answer-view-for-student-at-full-test>
+    </app-question-for-student-at-full-test>
+    <app-question-for-student-at-full-test data-sticky-question-id="L2">
+      <app-question-content-box>Câu 2: Kết quả của phép nhân 7 × 6 là bao nhiêu?</app-question-content-box>
+      <app-question-answer-view-for-student-at-full-test><input type="text" class="sa-input"></app-question-answer-view-for-student-at-full-test>
+    </app-question-for-student-at-full-test>
+  </body></html>`;
+  let pageClicks = 0;
+  const calls = [];
+  const fetchMock = async (url, init) => {
+    const body = init && init.body ? JSON.parse(init.body) : {};
+    calls.push({ url: String(url), body });
+    const userText = String((body.messages && body.messages[1] && body.messages[1].content) || '');
+    if (/phép nhân 7 × 6/.test(userText)) {
+      return openAIResponse(JSON.stringify({ answer: '42', confidence: 0.97, explanation: '7 × 6 = 42.', steps: ['Nhân 7 với 6'] }), { total: 120 });
+    }
+    if (/biểu thức 2 \+ 2/.test(userText)) {
+      return openAIResponse(JSON.stringify({ answer: 'B', confidence: 0.91, explanation: '2 + 2 = 4 nên chọn B.', steps: ['Cộng 2 và 2'] }), { total: 110 });
+    }
+    return openAIResponse(JSON.stringify({ answer: 'B', confidence: 0.5, explanation: 'Mặc định.' }));
+  };
+
+  const dom = makeDom({ url: 'https://azota.vn/test/take/abc', html: LIVE_HTML, fetchMock });
+  const w = dom.window;
+  try {
+    w.document.querySelectorAll('.opt-a,.opt-b,.sa-input').forEach((el) => {
+      el.addEventListener('click', () => { pageClicks++; });
+      el.addEventListener('input', () => { pageClicks++; });
+    });
+    runBundle(dom);
+    await waitFor(() => w.__AZA5_AI_UI__ && w.__AZA5_AI_UI__.state.cfg, 4000, 'AI UI init');
+    const root = w.document.getElementById('aza-ai-root');
+    w.document.querySelector('.aza-splash').click();
+    await waitFor(() => !w.document.querySelector('.aza-splash'), 4000, 'splash ends');
+
+    root.querySelector('.aza-ai-fab').click();
+    const panel = root.querySelector('.aza-ai-panel');
+    assert.equal(panel.hidden, false);
+    assert.match(panel.textContent, /Chế độ làm bài: 2 câu trên trang/);
+    assert.match(panel.textContent, /không tự chọn hay nộp bài/);
+    assert.ok(buttonByText(root, 'Phân tích câu đang xem'));
+    assert.ok(buttonByText(root, 'Quét toàn bộ trang'));
+
+    // Configure API key (encrypted) + state refresh.
+    await w.AZA_AI.saveConfig({ provider: 'groq', apiKey: 'gsk_test_live_key_1234567890', sendImages: false, maxRetries: 0 });
+    w.__AZA5_AI_UI__.state.cfg = await w.AZA_AI.getConfig();
+
+    // Analyze current question: AI suggestion shown, page untouched.
+    buttonByText(root, 'Phân tích câu đang xem').click();
+    await waitFor(() => {
+      const c = visibleCards(root)[0];
+      return c && /AI · 91%/.test(c.textContent) && /B\. 4/.test(c.textContent);
+    }, 4000, 'live AI card');
+    let card = visibleCards(root)[0];
+    assert.match(card.textContent, /Đáp án AI đề xuất/);
+    assert.match(card.textContent, /2 \+ 2 = 4 nên chọn B/);
+    assert.doesNotMatch(card.textContent, /Khớp đáp án trên trang|Khác đáp án trên trang/);
+    assert.equal(pageClicks, 0, 'AI must never click options or type into inputs');
+    assert.equal(calls.length, 1);
+
+    // Scan whole page: Q1 AI, Q2 AI (short answer).
+    buttonByText(root, 'Quét toàn bộ trang').click();
+    await waitFor(() => /Xong 2\/2 câu/.test(root.textContent), 6000, 'live analyze all done');
+    const cards = visibleCards(root);
+    assert.equal(cards.length, 2);
+    assert.match(cards[1].textContent, /AI · 97%/);
+    assert.match(cards[1].textContent, /42/);
+    assert.match(cards[1].textContent, /7 × 6 = 42/);
+    assert.equal(pageClicks, 0, 'page still untouched after full scan');
+    assert.equal(w.document.querySelector('.sa-input').value, '');
+    assert.equal(w.document.querySelectorAll('.selected-answer').length, 0);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('live: switching steps drops late answers and shows the actual step number', async () => {
+  let resolveRequest;
+  const dom = makeDom({
+    url: 'https://azota.vn/test/take-training/abc',
+    html: `<main><button>Câu 4/8</button><app-question-content-box>Tính 3 × 4</app-question-content-box>
+      <input value="bài làm cá nhân"></main>`,
+    fetchMock: async () => new Promise(resolve => { resolveRequest = resolve; })
+  });
+  const w = dom.window;
+  try {
+    runBundle(dom);
+    await waitFor(() => w.__AZA5_AI_UI__?.state.cfg);
+    const ui = w.__AZA5_AI_UI__;
+    ui.state.cfg.apiKey = 'gsk_test_step';
+    ui.open();
+    const root = w.document.getElementById('aza-ai-root');
+    buttonByText(root, 'Phân tích câu đang xem').click();
+    await waitFor(() => resolveRequest);
+    w.document.querySelector('main button').textContent = 'Câu 5/8';
+    w.document.querySelector('app-question-content-box').textContent = 'Tính 5 × 4';
+    resolveRequest(openAIResponse('{"answer":"12"}'));
+    await waitFor(() => !ui.state.busy);
+    assert.equal(visibleCards(root).length, 0);
+    resolveRequest = null;
+    buttonByText(root, 'Phân tích câu đang xem').click();
+    await waitFor(() => resolveRequest);
+    resolveRequest(openAIResponse('{"answer":"20"}'));
+    await waitFor(() => !ui.state.busy);
+    assert.equal(visibleCards(root)[0].querySelector('.aza-ai-no').textContent, 'Câu 5');
+    assert.equal(w.document.querySelector('main input').value, 'bài làm cá nhân');
+  } finally {
+    w.close();
+  }
+});
+
+test('page without questions: AI analysis buttons are hidden', async () => {
+  const dom = makeDom({ url: 'https://azota.vn/class/123', html: '<!doctype html><html><body><div id="app">Trang lớp học</div></body></html>' });
   const w = dom.window;
   try {
     runBundle(dom);
@@ -270,7 +390,7 @@ test('guard: AI review tab is disabled outside the answer-review page', async ()
     root.querySelector('.aza-ai-fab').click();
     const panel = root.querySelector('.aza-ai-panel');
     assert.equal(panel.hidden, false);
-    assert.match(panel.textContent, /Chỉ phân tích trong trang xem đáp án/);
+    assert.match(panel.textContent, /Chưa thấy câu hỏi/);
     assert.equal(buttonByText(root, 'Phân tích câu đang xem'), undefined);
     assert.equal(buttonByText(root, 'Quét toàn bộ trang'), undefined);
     assert.equal(root.querySelectorAll('.aza-ai-card').length, 0);

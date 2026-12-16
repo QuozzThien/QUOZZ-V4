@@ -168,23 +168,30 @@
   /* Review tab                                                          */
   /* ------------------------------------------------------------------ */
 
-  function reviewAvailable() {
-    return AI.isReviewPage(location, document);
-  }
-
   function questionsNow() {
-    return AI.extractQuestions(document);
+    return AI.canAnalyze(location, document) ? AI.extractQuestions(document) : [];
   }
 
-  function questionByResult(r) {
-    var qs = questionsNow();
-    for (var i = 0; i < qs.length; i++) {
-      if (qs[i].id === r.id || (qs[i].index === r.index && qs[i].q === r.q)) return qs[i];
+  // Angular can reuse a question element or change the entire task in place.
+  // Keep result cards and pending requests bound to the original content.
+  function syncQuestions(qs) {
+    var key = JSON.stringify([location.pathname, qs.map(function (q) {
+      return [q.live, q.id, q.index, q.textForMatch, q.images.map(function (img) { return img.src; })];
+    })]);
+    if (state.current !== key) {
+      if (state.current !== null) {
+        if (state.abort) state.abort.abort();
+        state.results = [];
+        setProgress('');
+        setStatus('');
+      }
+      state.current = key;
+      return true;
     }
-    return null;
+    return false;
   }
 
-  function resultCard(r) {
+  function resultCard(r, q) {
     var card = el('div', 'aza-ai-card' + (r.source === 'error' ? ' err' : ''));
     var head = el('div', 'aza-ai-card-head');
     head.appendChild(el('span', 'aza-ai-no', 'Câu ' + ((r.index || 0) + 1)));
@@ -232,14 +239,15 @@
 
     var actions = el('div');
     if (r.source === 'bank' && state.cfg && state.cfg.apiKey) {
-      var q = questionByResult(r);
       var bExplain = btn('🤖 Giải thích bằng AI', 'small', function () {
+        if (syncQuestions(questionsNow())) { renderReviewBody(); return; }
         if (!q) { setStatus('Không tìm thấy câu hỏi trên trang để giải thích.', true); return; }
         if (state.busy) { setStatus('Đang bận, đợi xong đã.', true); return; }
         state.busy = true;
+        state.abort = new AbortController();
         setStatus('Đang xin AI giải thích câu ' + ((r.index || 0) + 1) + '...');
         updateBusyUI();
-        AI.explainBankAnswer(q, r.match.item, state.cfg, {}).then(function (ex) {
+        AI.explainBankAnswer(q, r.match.item, state.cfg, { signal: state.abort.signal }).then(function (ex) {
           r.source = 'bank+ai';
           r.explanation = ex.explanation;
           r.steps = ex.steps;
@@ -269,30 +277,26 @@
       copyText(lines.join('\n'), 'Đã copy câu ' + ((r.index || 0) + 1) + '.');
     });
     actions.appendChild(bCopy);
-    var qScroll = questionByResult(r);
-    if (qScroll && qScroll.el && qScroll.el.scrollIntoView) {
-      actions.appendChild(btn('Tới câu', 'small', function () { qScroll.el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
+    if (q && q.el && q.el.scrollIntoView) {
+      actions.appendChild(btn('Tới câu', 'small', function () { q.el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }));
     }
     card.appendChild(actions);
     return card;
   }
 
-  function renderReviewBody() {
+  function renderReviewBody(qs) {
     if (!els.reviewBody) return;
     clear(els.reviewBody);
-    var review = reviewAvailable();
-    var qs = questionsNow();
-
-    var intro = el('div', 'aza-ai-note',
-      review
-        ? 'Chế độ ôn tập: ' + qs.length + ' câu trên trang. Ưu tiên ngân hàng V4; câu chưa khớp hoặc độ tương đồng thấp mới gọi AI.'
-        : 'Chỉ phân tích trong trang xem đáp án (/test/answer-test/...). Vào trang ôn tập/xem đáp án để dùng AI.');
-    els.reviewBody.appendChild(intro);
-
-    if (!review) {
-      els.reviewBody.appendChild(el('div', 'aza-ai-empty', 'Các chức năng AI được giữ trong chế độ ôn tập để không can thiệp bài đang làm.'));
+    qs = qs || questionsNow();
+    syncQuestions(qs);
+    if (!qs.length) {
+      els.reviewBody.appendChild(el('div', 'aza-ai-empty', 'Chưa thấy câu hỏi. Mở trang làm bài hoặc xem đáp án và đợi đề tải xong.'));
       return;
     }
+    var live = qs[0].live;
+    els.reviewBody.appendChild(el('div', 'aza-ai-note',
+      (live ? 'Chế độ làm bài: ' : 'Chế độ ôn tập: ') + qs.length + ' câu trên trang. Ưu tiên ngân hàng V4.' +
+      (live ? ' AI chỉ đề xuất và giải thích, không tự chọn hay nộp bài.' : ' Câu chưa khớp hoặc độ tương đồng thấp mới gọi AI.')));
 
     var bCur = btn('🔍 Phân tích câu đang xem', 'primary', function () { analyzeCurrent(); });
     var bAll = btn('⚡ Quét toàn bộ trang (' + qs.length + ' câu)', '', function () { analyzeAllNow(); });
@@ -312,7 +316,8 @@
       return;
     }
     var list = el('div');
-    state.results.forEach(function (r) { list.appendChild(resultCard(r)); });
+    var byId = new Map(qs.map(function (q) { return [q.id, q]; }));
+    state.results.forEach(function (r) { list.appendChild(resultCard(r, byId.get(r.id))); });
     els.reviewBody.appendChild(list);
   }
 
@@ -334,8 +339,8 @@
   function analyzeCurrent() {
     if (state.busy) return;
     if (!state.cfg) { setStatus('Đang tải cấu hình...', true); return; }
-    if (!reviewAvailable()) { setStatus('Chỉ phân tích trong chế độ ôn tập.', true); return; }
     var qs = questionsNow();
+    syncQuestions(qs);
     if (!qs.length) { setStatus('Không tìm thấy câu hỏi trên trang.', true); return; }
     var block = AI.findCurrentBlock(document, window);
     var idx = block ? qs.findIndex(function (q) { return q.el === block; }) : -1;
@@ -343,13 +348,12 @@
     var q = qs[idx];
     state.busy = true;
     state.abort = new AbortController();
-    setStatus('Đang phân tích câu ' + (idx + 1) + '...');
-    setProgress('Đang phân tích câu ' + (idx + 1) + '/' + qs.length + '...');
-    renderReviewBody();
+    setStatus('Đang phân tích câu ' + (q.index + 1) + '...');
+    renderReviewBody(qs);
     AI.analyzeQuestion(q, state.cfg, { azaApi: window.__AZA4__, signal: state.abort.signal }).then(function (r) {
       state.busy = false;
       upsertResult(r);
-      setStatus('Xong câu ' + (idx + 1) + ' · nguồn: ' + (r.source === 'bank' ? 'ngân hàng' : 'AI') + (r.cached ? ' (cache)' : ''));
+      setStatus('Xong câu ' + (q.index + 1) + ' · nguồn: ' + (r.source === 'bank' ? 'ngân hàng' : 'AI') + (r.cached ? ' (cache)' : ''));
       setProgress('');
       renderReviewBody();
       updateFooter();
@@ -366,15 +370,15 @@
   function analyzeAllNow() {
     if (state.busy) return;
     if (!state.cfg) { setStatus('Đang tải cấu hình...', true); return; }
-    if (!reviewAvailable()) { setStatus('Chỉ phân tích trong chế độ ôn tập.', true); return; }
     var qs = questionsNow();
+    syncQuestions(qs);
     if (!qs.length) { setStatus('Không tìm thấy câu hỏi trên trang.', true); return; }
     state.busy = true;
     state.abort = new AbortController();
     state.results = [];
     setStatus('Bắt đầu quét ' + qs.length + ' câu...');
     setProgress('0/' + qs.length);
-    renderReviewBody();
+    renderReviewBody(qs);
     var done = 0;
     AI.analyzeAll(qs, state.cfg, {
       azaApi: window.__AZA4__,
@@ -389,12 +393,10 @@
         done++;
         upsertResult(r);
         setProgress('Đã xử lý ' + done + '/' + qs.length + '...');
-        renderReviewBody();
+        renderReviewBody(qs);
       }
     }).then(function (out) {
       state.busy = false;
-      if (!state.results.length) state.results = out;
-      else out.forEach(upsertResult);
       state.results.sort(function (a, b) { return (a.index || 0) - (b.index || 0); });
       var ok = state.results.filter(function (r) { return r.source !== 'error'; }).length;
       var errs = state.results.filter(function (r) { return r.source === 'error'; }).length;
@@ -497,7 +499,7 @@
     // Toggles
     var sendImages = check('Gửi hình ảnh câu hỏi cho AI (nếu model hỗ trợ vision)', cfg.sendImages);
     var autoExplain = check('Tự động nhờ AI giải thích câu khớp ngân hàng (tốn quota)', cfg.autoExplainBank);
-    var autoAnalyze = check('Tự phân tích câu đang xem khi mở panel ở trang ôn tập', cfg.autoAnalyze);
+    var autoAnalyze = check('Tự phân tích câu đang xem khi mở bảng AI', cfg.autoAnalyze);
     var persistKey = check('Lưu API Key trên thiết bị (mã hoá AES-GCM). Bỏ chọn = chỉ phiên này', cfg.persistKey);
     els.settingsBody.appendChild(sendImages);
     els.settingsBody.appendChild(autoExplain);
@@ -702,7 +704,7 @@
     if (state.open) {
       switchTab(state.tab);
       updateFooter();
-      if (state.tab === 'review' && state.cfg && state.cfg.autoAnalyze && reviewAvailable() && !state.results.length && !state.busy) {
+      if (state.tab === 'review' && state.cfg && state.cfg.autoAnalyze && AI.canAnalyze(location, document) && !state.results.length && !state.busy) {
         analyzeCurrent();
       }
     }
@@ -724,8 +726,8 @@
 
     var fab = el('button', 'aza-ai-fab', '🤖');
     fab.type = 'button';
-    fab.title = 'Azota AI V5 (ôn tập)';
-    fab.setAttribute('aria-label', 'Mở bảng AI ôn tập');
+    fab.title = 'Azota AI V5';
+    fab.setAttribute('aria-label', 'Mở bảng AI');
     fab.onclick = toggle;
     root.appendChild(fab);
     els.fab = fab;
@@ -740,7 +742,7 @@
     var head = el('div', 'aza-ai-head');
     els.dot = el('span', 'aza-ai-dot');
     head.appendChild(els.dot);
-    head.appendChild(el('div', 'aza-ai-title', 'AZOTA//AI V5 · ÔN TẬP'));
+    head.appendChild(el('div', 'aza-ai-title', 'AZOTA//AI V5'));
     var x = el('button', 'aza-ai-x', '✕');
     x.type = 'button'; x.onclick = function () { setOpen(false); };
     head.appendChild(x);
@@ -748,7 +750,7 @@
 
     var tabs = el('div', 'aza-ai-tabs');
     els.tabs = {};
-    [['review', 'Ôn tập'], ['settings', 'Cấu hình'], ['cache', 'Cache']].forEach(function (t) {
+    [['review', 'Phân tích'], ['settings', 'Cấu hình'], ['cache', 'Cache']].forEach(function (t) {
       var b = el('button', 'aza-ai-tab', t[1]);
       b.type = 'button';
       b.onclick = function () { switchTab(t[0]); };
@@ -798,6 +800,20 @@
     var obs = new MutationObserver(function () { syncSplash(); });
     obs.observe(document.body, { childList: true, subtree: false });
     setInterval(syncSplash, 1000);
+
+    var refreshTimer;
+    new MutationObserver(function (records) {
+      if ((!state.busy && (!state.open || state.tab !== 'review')) || refreshTimer) return;
+      if (!records.some(function (r) {
+        var target = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+        return target && !target.closest('.aza-ui,.aza-splash,.aza-badge');
+      })) return;
+      refreshTimer = setTimeout(function () {
+        refreshTimer = null;
+        var qs = questionsNow();
+        if (syncQuestions(qs)) renderReviewBody(qs);
+      }, 150);
+    }).observe(document.body, { childList: true, characterData: true, subtree: true });
 
     window.__AZA5_AI_UI__ = {
       toggle: toggle,
