@@ -696,6 +696,29 @@ const LIVE_HTML = `
     <app-question-answer-view-for-student-at-full-test><input type="text" class="answer-input"></app-question-answer-view-for-student-at-full-test>
   </app-question-for-student-at-full-test>`;
 
+test('fast lookup: progress selects only the active block for extraction', () => {
+  const {document: doc} = liveDom('<button>Câu 2/3</button>' + LIVE_HTML).window;
+  doc.querySelector('.item-answer').cloneNode = () => assert.fail('extracted offscreen option');
+  assert.equal(typeof ai.extractCurrentLive, 'function');
+  const current = ai.extractCurrentLive(doc, doc.defaultView);
+  assert.equal(current.index, 1);
+  assert.equal(current.statements.length, 2);
+});
+
+test('fast lookup: compact answer cache does not mask a full explanation', async () => {
+  const env = freshEnv({fetch: scriptedFetch([
+    openAIResponse('{"answer":"B"}'), openAIResponse('{"answer":"B","explanation":"Hai cộng hai là bốn."}')
+  ])});
+  const [q] = ai.extractQuestions(liveDom(LIVE_HTML).window.document);
+  const quick = await ai.analyzeQuestion(q, CFG, {fast:true});
+  assert.equal(quick.answerText, 'B. 4');
+  const body = JSON.parse(env.fetch.calls[0].body);
+  assert.ok(body.max_tokens <= 256);
+  assert.doesNotMatch(JSON.stringify(body.messages), /explanation/);
+  assert.equal((await ai.analyzeQuestion(q, CFG, {fast:true})).cached, true);
+  assert.equal((await ai.analyzeQuestion(q, CFG)).explanation, 'Hai cộng hai là bốn.');
+});
+
 test('dom: live page detection and extraction (MC, TF, SA) without official answers', () => {
   freshEnv();
   assert.equal(ai.isReviewPage({ pathname: '/test/take/abc' }), false);

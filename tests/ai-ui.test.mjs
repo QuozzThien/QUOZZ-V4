@@ -438,7 +438,7 @@ test('auto next: closed panel checks bank before AI, ignores a late answer and s
   } finally { w.close(); }
 });
 
-test('auto next: scrolling to a new question triggers one lookup, not one per scroll event', async () => {
+test('auto next: fast scrolling to a new question triggers one lookup, not one per scroll event', async t => {
   const prompts = [];
   const dom = makeDom({
     url: 'https://azota.vn/test/take/scroll',
@@ -459,8 +459,12 @@ test('auto next: scrolling to a new question triggers one lookup, not one per sc
     w.document.querySelector('.aza-splash').click();
     await waitFor(() => !w.document.querySelector('.aza-splash'));
     pos = 1;
+    const start = performance.now();
     for (let i=0; i<3; i++) w.dispatchEvent(new w.Event('scroll'));
     await waitFor(() => prompts.length, 2000, 'scroll lookup');
+    const elapsed = Math.round(performance.now() - start);
+    t.diagnostic('Scroll to mock request: ' + elapsed + ' ms');
+    assert.ok(elapsed < 350, 'no stacked 140 + 300 ms waits');
     assert.match(prompts[0], /Hai/);
     w.dispatchEvent(new w.Event('scroll'));
     await sleep(750);
