@@ -383,6 +383,92 @@ test('live: switching steps drops late answers and shows the actual step number'
   }
 });
 
+test('auto next: closed panel checks bank before AI, ignores a late answer and shows one transparent toast', async () => {
+  const requests = [];
+  const dom = makeDom({
+    url: 'https://azota.vn/test/take/abc',
+    html: `<main><button>Câu 1/6</button><app-question-content-box>Câu 1: Đề đầu</app-question-content-box><input value="draft"></main>`,
+    fetchMock: (url, init) => new Promise(resolve => requests.push({resolve, init}))
+  });
+  const w = dom.window, doc = w.document;
+  function next(n, text) {
+    doc.querySelector('main button').textContent = `Câu ${n}/6`;
+    doc.querySelector('app-question-content-box').textContent = `Câu ${n}: ${text}`;
+  }
+  try {
+    runBundle(dom);
+    await waitFor(() => w.__AZA5_AI_UI__?.state.cfg);
+    const ui = w.__AZA5_AI_UI__;
+    Object.assign(ui.state.cfg, { apiKey: 'gsk_test_auto', autoExplainBank: true });
+    w.__AZA4__.loadBank([{type:'sa', q:'Thủ đô nước Việt Nam là gì?', answers:['Hà Nội']}]);
+    doc.querySelector('.aza-splash').click();
+    await waitFor(() => !doc.querySelector('.aza-splash'));
+    next(2, 'Thủ đô nước Việt Nam là gì?');
+    const toast = await waitFor(() => doc.querySelector('.aza-ai-toast:not([hidden])'), 2000, 'bank toast');
+    assert.match(toast.textContent, /Câu 2.*Hà Nội/s);
+    assert.equal(w.getComputedStyle(toast).backgroundColor, 'rgba(0, 0, 0, 0)');
+    assert.equal(w.getComputedStyle(toast).pointerEvents, 'none');
+    assert.equal(requests.length, 0);
+    next(3, 'Bảy nhân tám bằng bao nhiêu?');
+    await waitFor(() => requests.length === 1);
+    next(4, 'Sáu nhân năm bằng bao nhiêu?');
+    await waitFor(() => requests.length === 2);
+    assert.ok(requests[0].init.signal.aborted);
+    requests[1].resolve(openAIResponse('{"answer":"30"}'));
+    await waitFor(() => !toast.hidden && /Câu 4.*30/s.test(toast.textContent));
+    requests[0].resolve(openAIResponse('{"answer":"56"}'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.doesNotMatch(toast.textContent, /56/);
+    assert.equal(doc.querySelector('main input').value, 'draft');
+    assert.equal(ui.state.open, false);
+    assert.equal(doc.querySelectorAll('.aza-ai-toast').length, 1);
+    ui.open();
+    const root = doc.getElementById('aza-ai-root');
+    buttonByText(root, 'Cấu hình').click();
+    const toggle = [...root.querySelectorAll('label')].find(l => /Tự tra khi chuyển câu/.test(l.textContent));
+    toggle.querySelector('input').click();
+    buttonByText(root, 'Lưu cấu hình').click();
+    await waitFor(() => /Đã lưu cấu hình/.test(root.textContent));
+    assert.equal((await w.AZA_AI.getConfig()).autoNext, false);
+    assert.ok(toast.hidden);
+    ui.close();
+    next(5, 'Mười cộng ba bằng bao nhiêu?');
+    await sleep(750);
+    assert.equal(requests.length, 2);
+  } finally { w.close(); }
+});
+
+test('auto next: scrolling to a new question triggers one lookup, not one per scroll event', async () => {
+  const prompts = [];
+  const dom = makeDom({
+    url: 'https://azota.vn/test/take/scroll',
+    html: ['Một', 'Hai', 'Ba'].map((text,i) => `<app-question-for-student-at-full-test>
+      <app-question-content-box>Câu ${i+1}: ${text}</app-question-content-box><input>
+    </app-question-for-student-at-full-test>`).join(''),
+    fetchMock: async (_, init) => { prompts.push(init.body); return openAIResponse('{"answer":"2"}'); }
+  });
+  const w = dom.window;
+  let pos = 0;
+  w.document.querySelectorAll('app-question-for-student-at-full-test').forEach((el, i) => {
+    el.getBoundingClientRect = () => ({ top: (i-pos)*900 + 200, bottom: (i-pos)*900 + 550 });
+  });
+  try {
+    runBundle(dom);
+    await waitFor(() => w.__AZA5_AI_UI__?.state.cfg);
+    w.__AZA5_AI_UI__.state.cfg.apiKey = 'gsk_test_scroll';
+    w.document.querySelector('.aza-splash').click();
+    await waitFor(() => !w.document.querySelector('.aza-splash'));
+    pos = 1;
+    for (let i=0; i<3; i++) w.dispatchEvent(new w.Event('scroll'));
+    await waitFor(() => prompts.length, 2000, 'scroll lookup');
+    assert.match(prompts[0], /Hai/);
+    w.dispatchEvent(new w.Event('scroll'));
+    await sleep(750);
+    assert.equal(prompts.length, 1);
+    assert.match(w.document.querySelector('.aza-ai-toast').textContent, /Câu 2.*AI.*2/s);
+  } finally { w.close(); }
+});
+
 test('page without questions: AI analysis buttons are hidden', async () => {
   const dom = makeDom({ url: 'https://azota.vn/class/123', html: '<!doctype html><html><body><div id="app">Trang lớp học</div></body></html>' });
   const w = dom.window;

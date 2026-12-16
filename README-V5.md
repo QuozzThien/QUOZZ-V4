@@ -40,6 +40,8 @@ javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();
 
 Vào **🤖 → Cấu hình**, chọn nhà cung cấp, nhập key rồi bấm **Kiểm tra kết nối**. Mở **Phân tích** khi đề tải xong. Nếu chưa nhập key, bạn vẫn có thể tra cứu ngân hàng.
 
+- **Tự tra khi chuyển câu** (mặc định bật): khi bạn sang câu mới hoặc dừng cuộn ở câu khác, bảng AI tra ngân hàng V4 trước. Nếu chưa khớp, bảng tra cache rồi mới gọi AI. Tính năng này hoạt động cả khi đóng bảng. Trên trang xem đáp án, bạn vẫn chủ động bấm phân tích.
+- **Thông báo nổi**: số câu, nguồn và đáp án hiện ở phía trên màn hình trong 8 giây. Nền trong suốt, không chặn chạm. Mở bảng để đọc lời giải. Muốn tắt, vào **Cấu hình → Tự tra khi chuyển câu → bỏ chọn → Lưu cấu hình**.
 - **🔍 Phân tích câu đang xem**: ưu tiên chỉ báo “Câu X/Y” khi làm từng câu; với bài cuộn, đưa câu cần xem vào giữa màn hình.
 - **⚡ Quét toàn bộ trang**: phân tích lần lượt các câu Azota đã tải vào trang (có thể bấm **■ Dừng**). Nếu trang chỉ tải một câu, chuyển câu rồi bấm phân tích lại.
 - Kết quả mỗi câu gồm:
@@ -65,6 +67,7 @@ Tab **Cấu hình**:
 | Gửi hình ảnh câu hỏi cho AI | Gửi tối đa 2 ảnh (chuyển sang JPEG data URL) cho model hỗ trợ vision |
 | Tự động nhờ AI giải thích câu khớp ngân hàng | Tốn quota; mặc định tắt |
 | Tự phân tích câu đang xem khi mở panel | Mặc định tắt |
+| Tự tra khi chuyển câu | Mặc định bật cho trang làm bài. Chỉ gọi API khi ngân hàng và cache chưa có kết quả, kể cả khi bật tự giải thích câu khớp kho. |
 | Lưu API Key trên thiết bị | Tắt = chỉ giữ trong sessionStorage của phiên trình duyệt |
 | Nâng cao | Timeout (giây), số lần retry, temperature, max tokens, TTL cache (ngày), số mục cache tối đa, hạn mức request/ngày cho provider đang chọn |
 

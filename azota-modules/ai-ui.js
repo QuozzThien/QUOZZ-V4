@@ -33,6 +33,7 @@
   };
 
   var els = {};
+  var followed = '', followTimer, toastTimer, autoRequest;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -57,6 +58,9 @@
     '#aza-ai-root.aza-ui{position:fixed!important;right:0!important;bottom:0!important;top:auto!important;left:auto!important;display:block!important;align-items:initial!important;touch-action:auto!important;width:0!important;height:0!important;padding:0!important;margin:0!important;z-index:2147483647!important}',
     '#aza-ai-root .aza-ai-fab{position:fixed;right:18px;bottom:18px;width:42px;height:42px;border-radius:50%;border:1px solid #00ff9c;background:#02130b;color:#00ff9c;font-size:20px;line-height:1;cursor:pointer;z-index:2147483647;box-shadow:0 0 14px #00ff9c88;display:grid;place-items:center;padding:0;touch-action:manipulation;user-select:none}',
     '#aza-ai-root .aza-ai-fab:active{transform:scale(.94)}',
+    '#aza-ai-root .aza-ai-toast{position:fixed;top:calc(env(safe-area-inset-top,0px) + 14px);left:50%;transform:translateX(-50%);z-index:2147483647;max-width:min(92vw,640px);width:max-content;pointer-events:none;background:transparent;color:#fff;text-align:center;font:700 17px/1.4 system-ui,sans-serif;overflow-wrap:anywhere;text-shadow:-1px -1px 2px #05120c,1px -1px 2px #05120c,-1px 1px 2px #05120c,1px 1px 2px #05120c,0 2px 6px #000}',
+    '#aza-ai-root .aza-ai-toast strong{display:block;color:#63ffc0;font-size:13px;letter-spacing:.04em}',
+    '#aza-ai-root .aza-ai-toast[hidden]{display:none!important}',
     '#aza-ai-root .aza-ai-panel{position:fixed;right:16px;bottom:68px;width:min(94vw,390px);max-height:min(82vh,660px);display:flex;flex-direction:column;background:rgba(2,10,6,.97);color:#00ff9c;border:1px solid #00ff9c;border-radius:12px;box-shadow:0 0 22px rgba(0,255,156,.35),inset 0 0 18px rgba(0,255,156,.05);font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden;z-index:2147483647;box-sizing:border-box}',
     '#aza-ai-root .aza-ai-panel[hidden]{display:none!important}',
     '#aza-ai-root .aza-ai-panel *{box-sizing:border-box}',
@@ -194,6 +198,7 @@
   // A fetch may resolve even after cancellation. Only the controller currently
   // owned by the panel may update cards, progress or busy state.
   function beginAnalysis() {
+    clearTimeout(followTimer);
     state.busy = true;
     state.abort = new AbortController();
     return state.abort;
@@ -204,6 +209,59 @@
     state.abort = null;
     state.busy = false;
     if (previous) previous.abort();
+  }
+
+  function hideToast() {
+    clearTimeout(toastTimer);
+    els.toast.hidden = true;
+    clear(els.toast);
+  }
+
+  function showToast(q, result) {
+    hideToast();
+    var source = result.source === 'bank' ? 'Ngân hàng' : result.cached ? 'AI · Cache' : 'AI';
+    var text = result.answerText || result.warning || 'Chưa có đáp án';
+    if (q.type === 'tf' && result.answer) {
+      text = q.statements.map(function (s) {
+        var v = result.answer[s.label];
+        return s.label + '. ' + (v === true ? 'Đúng' : v === false ? 'Sai' : '?');
+      }).join(' · ');
+    }
+    els.toast.appendChild(el('strong', '', 'Câu ' + (q.index + 1) + ' · ' + source));
+    els.toast.appendChild(el('span', '', text.length > 160 ? text.slice(0, 157) + '…' : text));
+    els.toast.hidden = false;
+    toastTimer = setTimeout(hideToast, 8000);
+  }
+
+  function activeQuestion(qs) {
+    if (!qs.length) return null;
+    var block = AI.findCurrentBlock(document, window);
+    return qs.find(function (q) { return q.el === block; });
+  }
+
+  function liveKey(q) {
+    if (!q || !q.live) return '';
+    var r = q.el.getBoundingClientRect();
+    if (r.bottom > r.top && (r.bottom <= 0 || r.top >= window.innerHeight)) return '';
+    return JSON.stringify([location.pathname, q.index, q.id, q.q, q.options, q.statements, q.images.map(function (img) { return img.src; })]);
+  }
+
+  function followQuestion(qs, reset) {
+    var key = state.cfg && state.cfg.autoNext && qs[0] && qs[0].live ? liveKey(activeQuestion(qs)) : '';
+    if (!reset && key === followed) return;
+    followed = key;
+    clearTimeout(followTimer);
+    hideToast();
+    if (autoRequest && autoRequest === state.abort) {
+      cancelAnalysis();
+      setStatus('');
+      renderReviewBody(qs);
+    }
+    if (!key || reset) return;
+    // Let Angular finish swapping the content and avoid requests while scrolling.
+    followTimer = setTimeout(function () {
+      if (state.cfg.autoNext && !state.busy && followed === key) analyzeCurrent(key);
+    }, 300);
   }
 
   function resultCard(r, q) {
@@ -357,31 +415,43 @@
     state.results.sort(function (a, b) { return (a.index || 0) - (b.index || 0); });
   }
 
-  function analyzeCurrent() {
+  function analyzeCurrent(autoKey) {
     if (state.busy) return;
     if (!state.cfg) { setStatus('Đang tải cấu hình...', true); return; }
     var qs = questionsNow();
     syncQuestions(qs);
     if (!qs.length) { setStatus('Không tìm thấy câu hỏi trên trang.', true); return; }
-    var block = AI.findCurrentBlock(document, window);
-    var idx = block ? qs.findIndex(function (q) { return q.el === block; }) : -1;
-    if (idx < 0) { setStatus('Đang đợi câu hiện tại tải xong.', true); return; }
-    var q = qs[idx];
+    var q = activeQuestion(qs);
+    if (autoKey && liveKey(q) !== autoKey) { followQuestion(qs); return; }
+    if (!q) { setStatus('Đang đợi câu hiện tại tải xong.', true); return; }
     var request = beginAnalysis();
+    if (autoKey) autoRequest = request;
+    var cfg = autoKey ? Object.assign({}, state.cfg, { autoExplainBank: false }) : state.cfg;
     setStatus('Đang phân tích câu ' + (q.index + 1) + '...');
     renderReviewBody(qs);
-    AI.analyzeQuestion(q, state.cfg, { azaApi: window.__AZA4__, signal: request.signal }).then(function (r) {
-      if (request !== state.abort) return;
+    function stillCurrent() {
+      if (request !== state.abort) return false;
+      if (autoKey) {
+        followQuestion(questionsNow());
+        if (request !== state.abort) return false;
+        autoRequest = null;
+      }
+      return true;
+    }
+    AI.analyzeQuestion(q, cfg, { azaApi: window.__AZA4__, signal: request.signal }).then(function (r) {
+      if (!stillCurrent()) return;
       state.busy = false;
       upsertResult(r);
+      if (autoKey) showToast(q, r);
       setStatus('Xong câu ' + (q.index + 1) + ' · nguồn: ' + (r.source === 'bank' ? 'ngân hàng' : 'AI') + (r.cached ? ' (cache)' : ''));
       setProgress('');
       renderReviewBody();
       updateFooter();
     }).catch(function (e) {
-      if (request !== state.abort) return;
+      if (!stillCurrent()) return;
       state.busy = false;
       upsertResult({ id: q.id, index: q.index, type: q.type, q: q.q, source: 'error', error: e.message, code: e.code });
+      if (autoKey) showToast(q, { warning: 'Chưa tra được. Mở bảng AI để xem chi tiết.' });
       setStatus(e.message, true);
       setProgress('');
       renderReviewBody();
@@ -525,10 +595,12 @@
     var sendImages = check('Gửi hình ảnh câu hỏi cho AI (nếu model hỗ trợ vision)', cfg.sendImages);
     var autoExplain = check('Tự động nhờ AI giải thích câu khớp ngân hàng (tốn quota)', cfg.autoExplainBank);
     var autoAnalyze = check('Tự phân tích câu đang xem khi mở bảng AI', cfg.autoAnalyze);
+    var autoNext = check('Tự tra khi chuyển câu và hiện thông báo nổi (chỉ gọi AI nếu chưa khớp ngân hàng)', cfg.autoNext);
     var persistKey = check('Lưu API Key trên thiết bị (mã hoá AES-GCM). Bỏ chọn = chỉ phiên này', cfg.persistKey);
     els.settingsBody.appendChild(sendImages);
     els.settingsBody.appendChild(autoExplain);
     els.settingsBody.appendChild(autoAnalyze);
+    els.settingsBody.appendChild(autoNext);
     els.settingsBody.appendChild(persistKey);
 
     // Advanced
@@ -569,6 +641,7 @@
         sendImages: sendImages._input.checked,
         autoExplainBank: autoExplain._input.checked,
         autoAnalyze: autoAnalyze._input.checked,
+        autoNext: autoNext._input.checked,
         persistKey: persistKey._input.checked,
         timeoutMs: Math.max(5, parseFloat(timeoutIn.value) || 45) * 1000,
         maxRetries: Math.max(0, parseInt(retryIn.value, 10) || 0),
@@ -718,6 +791,7 @@
 
   function renderAll() {
     if (!state.cfg) return;
+    followQuestion(questionsNow(), true);
     switchTab(state.tab);
     updateFooter();
   }
@@ -748,6 +822,13 @@
     root.className = 'aza-ui aza-ai-ui';
     document.body.appendChild(root);
     els.root = root;
+
+    els.toast = el('div', 'aza-ai-toast');
+    els.toast.hidden = true;
+    els.toast.setAttribute('role', 'status');
+    els.toast.setAttribute('aria-live', 'polite');
+    els.toast.setAttribute('aria-atomic', 'true');
+    root.appendChild(els.toast);
 
     var fab = el('button', 'aza-ai-fab', '🤖');
     fab.type = 'button';
@@ -826,17 +907,30 @@
     obs.observe(document.body, { childList: true, subtree: false });
     setInterval(syncSplash, 1000);
 
-    var refreshTimer;
+    var refreshTimer, scrollTimer;
+    function refresh() {
+      var qs = questionsNow();
+      if (syncQuestions(qs)) renderReviewBody(qs);
+      followQuestion(qs);
+    }
+    window.addEventListener('scroll', function (e) {
+      if (!state.cfg || !state.cfg.autoNext || !AI.isLivePage(location, document)) return;
+      if (e.target.closest && e.target.closest('.aza-ui')) return;
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(refresh, 140);
+    }, { capture: true, passive: true });
     new MutationObserver(function (records) {
-      if ((!state.busy && (!state.open || state.tab !== 'review')) || refreshTimer) return;
+      if (refreshTimer || !state.cfg) return;
+      if (!state.busy && (!state.open || state.tab !== 'review') && !followed &&
+          !(state.cfg.autoNext && AI.isLivePage(location, document))) return;
       if (!records.some(function (r) {
         var target = r.target.nodeType === 1 ? r.target : r.target.parentElement;
-        return target && !target.closest('.aza-ui,.aza-splash,.aza-badge');
+        if (!target || target.closest('.aza-ui,.aza-splash,.aza-badge')) return false;
+        return r.type !== 'characterData' || !/^\s*\d{1,2}:\d{2}(?::\d{2})?\s*$/.test(r.target.data);
       })) return;
       refreshTimer = setTimeout(function () {
         refreshTimer = null;
-        var qs = questionsNow();
-        if (syncQuestions(qs)) renderReviewBody(qs);
+        refresh();
       }, 150);
     }).observe(document.body, { childList: true, characterData: true, subtree: true,
       attributes: true, attributeFilter: ['hidden', 'aria-busy', 'aria-hidden', 'src', 'data-sticky-question-id'] });

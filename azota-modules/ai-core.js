@@ -274,6 +274,7 @@
     sendImages: true,
     autoExplainBank: false,
     autoAnalyze: false,
+    autoNext: true,
     persistKey: true,
     limits: Object.assign({}, DEFAULT_LIMITS),
     cacheTtlDays: 7,
@@ -297,6 +298,7 @@
     c.sendImages = c.sendImages !== false;
     c.autoExplainBank = !!c.autoExplainBank;
     c.autoAnalyze = !!c.autoAnalyze;
+    c.autoNext = c.autoNext !== false;
     c.persistKey = c.persistKey !== false;
     c.limits = Object.assign({}, DEFAULT_LIMITS, src.limits || {});
     Object.keys(c.limits).forEach(function (k) { c.limits[k] = clamp(Math.round(num(c.limits[k], 0)), 0, 1000000); });
