@@ -11,7 +11,7 @@ V5 chỉ thêm một mô-đun AI riêng để **tra cứu / giải thích câu h
 Nội dung bookmarklet nằm trong [`bookmarklet-v5.txt`](./bookmarklet-v5.txt) (một dòng, bắt đầu bằng `javascript:`):
 
 ```text
-javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5-ai/azota-assistant-v5.js?t='+Date.now();document.head.appendChild(s)})();
+javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.0.0/azota-assistant-v5.js';document.head.appendChild(s)})();
 ```
 
 ### PC (Chrome / Edge / Cốc Cốc / Firefox)
@@ -32,7 +32,7 @@ javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();
 3. Mở trang ôn tập Azota → mở Dấu trang → chọn bookmark vừa tạo.
 4. Một số trình duyệt mobile chặn bookmarklet `javascript:` (nhất là khi dán vào thanh địa chỉ). Khi đó hãy dùng Chrome/Edge trên PC, hoặc trình duyệt hỗ trợ bookmarklet (Kiwi Browser, Firefox mobile bản hỗ trợ add-on…), hoặc cài Tampermonkey/Violentmonkey rồi thêm script trỏ tới CDN ở trên.
 
-> **Lưu ý cache jsDelivr:** bookmarklet trỏ vào nhánh `@v5-ai` kèm `?t=Date.now()`. Nếu sau khi cập nhật code mà trình duyệt vẫn thấy bản cũ, hãy đợi CDN hết cache, gọi `https://purge.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5-ai/azota-assistant-v5.js`, hoặc tạo bookmark với URL ghim theo commit hash thay cho `@v5-ai`.
+> **Lưu ý phiên bản & cache jsDelivr:** bookmarklet trỏ vào tag phát hành `@v5.0.0` (bất biến, jsDelivr phục vụ ổn định). Mã nguồn mới nhất nằm ở nhánh `v5-ai`; khi có bản cập nhật sẽ phát hành tag mới kèm bookmarklet mới. Nếu muốn thử trực tiếp nhánh/commit, thay `@v5.0.0` bằng `@v5-ai` hoặc commit hash (ví dụ `@693d509`) — lưu ý CDN có thể cache nhánh mới vài giờ.
 
 ## 2. Sử dụng
 
@@ -111,7 +111,7 @@ tools/build-v5.mjs         Ghép ai-core + V4 + ai-ui → azota-assistant-v5.js 
 azota-assistant-v5.js      Bundle phân phối qua CDN (không chứa key)
 tests/ai-core.test.mjs     Test provider, mã hóa, cache, quota, parse, trích xuất DOM, phân tích
 tests/ai-ui.test.mjs       Test tích hợp jsdom: V4 còn nguyên + luồng AI panel + guard
-bookmarklet-v5.txt         Bookmarklet một dòng trỏ CDN nhánh v5-ai
+bookmarklet-v5.txt         Bookmarklet một dòng trỏ CDN tag phát hành v5.0.0
 ```
 
 Lệnh:

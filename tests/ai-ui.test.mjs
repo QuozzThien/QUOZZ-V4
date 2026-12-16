@@ -69,7 +69,7 @@ const REVIEW_HTML = `<!doctype html><html><head><title>Azota review</title></hea
   </app-question-for-student-at-review-page>
 </body></html>`;
 
-test('bundle: V4 core is embedded verbatim, bookmarklet targets branch v5-ai', () => {
+test('bundle: V4 core is embedded verbatim, bookmarklet targets the v5 release tag', () => {
   const v4Hash = createHash('sha256').update(V4, 'utf8').digest('hex');
   assert.equal(v4Hash, V4_SHA256, 'legacy-v3/v3-new.js must stay untouched');
   assert.ok(BUNDLE.includes(V4), 'bundle must embed the unchanged V4 source');
@@ -77,9 +77,8 @@ test('bundle: V4 core is embedded verbatim, bookmarklet targets branch v5-ai', (
   assert.ok(BUNDLE.indexOf('V4 CORE (unchanged)') < BUNDLE.indexOf('AI UI'));
   const bm = readFileSync(new URL('../bookmarklet-v5.txt', import.meta.url), 'utf8').trim();
   assert.match(bm, /^javascript:/);
-  assert.match(bm, /https:\/\/cdn\.jsdelivr\.net\/gh\/QuozzThien\/QUOZZ-V4@v5-ai\/azota-assistant-v5\.js/);
+  assert.match(bm, /https:\/\/cdn\.jsdelivr\.net\/gh\/QuozzThien\/QUOZZ-V4@v5\.0\.0\/azota-assistant-v5\.js/);
   assert.match(bm, /__AZA5_AI_UI__/);
-  assert.match(bm, /\?t='\+Date\.now\(\)/);
 });
 
 test('integration: V4 intact + AI panel flow on a review page', async () => {

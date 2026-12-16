@@ -13,6 +13,9 @@ const CORE_FILE = 'azota-modules/ai-core.js';
 const UI_FILE = 'azota-modules/ai-ui.js';
 const OUT_FILE = 'azota-assistant-v5.js';
 const BOOKMARK_FILE = 'bookmarklet-v5.txt';
+// jsDelivr serves release tags reliably (new branches can 404 until indexed).
+// Bump this tag when cutting a new V5 release.
+const CDN_REF = 'v5.0.0';
 const V4_SHA256 = '2c692c5bf15311fef159987c8b75a6b8fcd648103c99790674b263382974fc67';
 
 function read(rel) {
@@ -56,7 +59,7 @@ const bundle = [
 if (!existsSync(path.join(root, 'azota-assistant-v5.js'))) mkdirSync(root, { recursive: true });
 writeFileSync(path.join(root, OUT_FILE), bundle, 'utf8');
 
-const bookmarklet = "javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5-ai/azota-assistant-v5.js?t='+Date.now();document.head.appendChild(s)})();";
+const bookmarklet = "javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@" + CDN_REF + "/azota-assistant-v5.js';document.head.appendChild(s)})();";
 writeFileSync(path.join(root, BOOKMARK_FILE), bookmarklet + '\n', 'utf8');
 
 console.log(`[build:v5] ${OUT_FILE}: ${bundle.length} bytes (v4 ${v4.length} + ai-core ${core.length} + ai-ui ${ui.length})`);
