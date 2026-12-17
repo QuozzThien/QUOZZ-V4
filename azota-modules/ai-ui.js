@@ -131,8 +131,7 @@
 
   function currentModel() {
     if (!state.cfg) return '';
-    var p = AI.getPreset(state.cfg.provider) || {};
-    return state.cfg.model || p.defaultModel || '';
+    return state.cfg.model || '';
   }
 
   function setStatus(msg, isErr) {
@@ -608,8 +607,10 @@
     return lab;
   }
 
+  var cancelModelLookup;
   function renderSettings() {
     if (!els.settingsBody || !state.cfg) return;
+    if (cancelModelLookup) cancelModelLookup();
     clear(els.settingsBody);
     var cfg = state.cfg;
     var preset = AI.getPreset(cfg.provider) || {};
@@ -657,28 +658,45 @@
     // Model
     var modelIn = el('input', 'aza-ai-in');
     modelIn.type = 'text'; modelIn.autocomplete = 'off'; modelIn.spellcheck = false;
-    modelIn.placeholder = preset.defaultModel || 'tên model';
+    modelIn.placeholder = 'Chọn phía trên hoặc nhập ID model';
     modelIn.value = cfg.model || '';
     var dlId = 'aza-ai-models';
     var dl = document.createElement('datalist'); dl.id = dlId;
     var picker = el('select', 'aza-ai-sel');
     picker.setAttribute('aria-label', 'Chọn model');
-    var modelRequest;
-    function populateModels(list) {
+    var modelRequest, modelTimer, catalog = [];
+    var tierLabel = { free:'Miễn phí', unknown:'Chưa rõ giá', paid:'Trả phí' };
+    var summary = el('div', 'aza-ai-note');
+    var freeOnly = check('Chỉ miễn phí', false, function (checked) {
+      if (checked && !catalog.some(function (m) { return m.id === modelIn.value && m.tier === 'free'; })) modelIn.value = '';
+      populateModels();
+    });
+    function populateModels() {
+      var free = catalog.filter(function (m) { return m.tier === 'free'; });
+      var list = freeOnly._input.checked ? free : catalog;
       clear(dl);
       clear(picker);
-      picker.add(new Option('Chọn model (' + list.length + ') hoặc nhập tay', ''));
-      list.forEach(function (id) {
-        picker.add(new Option(id,id));
-        dl.appendChild(new Option(id,id));
+      summary.textContent = catalog.length ? (free.length ? free.length + '/' + catalog.length + ' model miễn phí.' :
+        'Không có model được xác nhận miễn phí trong ' + catalog.length + ' model.') + ' Quyền dùng tùy API Key.' :
+        'Dán API Key để tự tải model hoặc bấm tải lại.';
+      picker.add(new Option('Chọn model (' + list.length + ')', ''));
+      list.forEach(function (m) {
+        picker.add(new Option(tierLabel[m.tier] + ' · ' + m.id, m.id));
+        dl.appendChild(new Option(tierLabel[m.tier], m.id));
       });
-      picker.value = list.includes(modelIn.value) ? modelIn.value : '';
+      picker.value = list.some(function (m) { return m.id === modelIn.value; }) ? modelIn.value : '';
     }
-    populateModels(preset.models || []);
+    populateModels();
     picker.onchange = function () { modelIn.value = picker.value; };
-    modelIn.oninput = function () { picker.value = modelIn.value; };
+    modelIn.oninput = function () {
+      if (freeOnly._input.checked) { freeOnly._input.checked = false; populateModels(); }
+      picker.value = modelIn.value;
+      if (picker.selectedIndex < 0) picker.selectedIndex = 0;
+    };
     var loadSlot = el('div');
     els.settingsBody.appendChild(loadSlot);
+    els.settingsBody.appendChild(summary);
+    els.settingsBody.appendChild(freeOnly);
     els.settingsBody.appendChild(field('Chọn model', picker));
     modelIn.setAttribute('list', dlId);
     els.settingsBody.appendChild(field('Model (có thể nhập tay)', modelIn));
@@ -761,6 +779,7 @@
 
     var bTest = btn('🔌 Kiểm tra kết nối', '', function () {
       var patch = readForm();
+      if (!patch.model) { setStatus('Hãy chọn model trước khi kiểm tra kết nối.', true); return; }
       setStatus('Đang lưu và kiểm tra kết nối...');
       bTest.disabled = true;
       AI.saveConfig(patch).then(function (next) {
@@ -778,30 +797,50 @@
       });
     });
 
-    function resetModels() {
+    cancelModelLookup = function () {
+      clearTimeout(modelTimer);
       if (modelRequest) modelRequest.abort();
       modelRequest = null;
       bModels.disabled = false;
-      populateModels(AI.getPreset(sel.value).models || []);
+    };
+    function resetModels() {
+      cancelModelLookup();
+      modelIn.value = '';
+      catalog = [];
+      freeOnly._input.checked = false;
+      populateModels();
+      setStatus('');
     }
-    keyIn.oninput = baseIn.oninput = resetModels;
-    var bModels = btn('📥 Tải danh sách model theo API Key', '', function () {
+    // Only key entry schedules discovery. Do not send a saved key to a URL
+    // while it is being edited; a manual reload is available at any time.
+    baseIn.oninput = resetModels;
+    keyIn.oninput = function () {
+      resetModels();
+      if (keyIn.value.trim() && (baseIn.value.trim() || AI.getPreset(sel.value).baseUrl)) {
+        modelTimer = setTimeout(loadModels, 550);
+      }
+    };
+    var bModels = btn('📥 Tải danh sách model theo API Key', '', loadModels);
+    function loadModels() {
+      if (!picker.isConnected || !state.open || state.tab !== 'settings') return;
+      cancelModelLookup();
       var patch = readForm();
       var request = modelRequest = new AbortController();
       bModels.disabled = true;
       setStatus('Đang tải danh sách model...');
-      AI.fetchModels(patch, request.signal).then(function (list) {
+      AI.fetchModelCatalog(patch, request.signal).then(function (list) {
         if (request !== modelRequest || !picker.isConnected) return;
         bModels.disabled = false;
-        if (!list || !list.length) { setStatus('Provider không trả về model nào.', true); return; }
-        populateModels(list);
+        catalog = list;
+        populateModels();
+        if (!list.length) { setStatus('Provider không trả về model nào.', true); return; }
         setStatus('Đã tải ' + list.length + ' model. Chọn model rồi lưu cấu hình.');
       }).catch(function (e) {
         if (request !== modelRequest || !picker.isConnected) return;
         bModels.disabled = false;
         setStatus('Không tải được model: ' + e.message, true);
       });
-    });
+    }
 
     loadSlot.appendChild(bModels);
     els.settingsBody.appendChild(bSave);
@@ -834,14 +873,12 @@
     sel.onchange = function () {
       var p = AI.getPreset(sel.value) || {};
       baseIn.placeholder = p.baseUrl || 'https://.../v1';
-      modelIn.placeholder = p.defaultModel || 'tên model';
       keyNote.hidden = !p.keyUrl;
       a.href = a.textContent = p.keyUrl || '';
       keyIn.placeholder = p.requiresKey ? 'Dán API Key vào đây' : 'Không bắt buộc với endpoint tự nhập';
       keyIn.type = 'password'; eye.textContent = 'Hiện';
       keyIn.value = sel.value === cfg.provider ? cfg.apiKey : '';
       baseIn.value = sel.value === cfg.provider ? cfg.baseUrl : '';
-      modelIn.value = sel.value === cfg.provider ? cfg.model : '';
       resetModels();
       limitIn.value = state.cfg.limits[sel.value] !== undefined ? state.cfg.limits[sel.value] : (p.freeLimit || 0);
     };
@@ -880,6 +917,7 @@
   /* ------------------------------------------------------------------ */
 
   function switchTab(tab) {
+    if (tab !== 'settings' && cancelModelLookup) cancelModelLookup();
     state.tab = tab;
     ['review', 'settings', 'cache'].forEach(function (t) {
       if (els.tabs[t]) els.tabs[t].classList.toggle('on', t === tab);
@@ -899,6 +937,7 @@
   }
 
   function setOpen(open) {
+    if (!open && cancelModelLookup) cancelModelLookup();
     state.open = !!open;
     if (els.panel) els.panel.hidden = !state.open;
     if (els.fab) els.fab.textContent = state.open ? '✕' : '🤖';

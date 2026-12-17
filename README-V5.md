@@ -1,4 +1,4 @@
-# Azota Assistant V5.3 — Auto V4 + AI (QUOZZ-V4)
+# Azota Assistant V5.3.1 — Auto V4 + AI (QUOZZ-V4)
 
 V5 là bản mở rộng của **Azota Assistant v4.9** trên nhánh `v5-ai`.
 V5.3 tích hợp tra cứu AI vào **START/STOP** của Auto V4, thêm xKiro và danh sách model theo API Key. Tệp nguồn V4 gốc được giữ nguyên.
@@ -10,7 +10,7 @@ V5.3 tích hợp tra cứu AI vào **START/STOP** của Auto V4, thêm xKiro và
 Nội dung bookmarklet nằm trong [`bookmarklet-v5.txt`](./bookmarklet-v5.txt) (một dòng, bắt đầu bằng `javascript:`):
 
 ```text
-javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.3.0/azota-assistant-v5.js';document.head.appendChild(s)})();
+javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.3.1/azota-assistant-v5.js';document.head.appendChild(s)})();
 ```
 
 ### PC (Chrome / Edge / Cốc Cốc / Firefox)
@@ -31,7 +31,7 @@ javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();
 3. Mở trang làm bài hoặc ôn tập Azota → chọn bookmark vừa tạo. Trên Chrome di động, thử gõ tên bookmark vào thanh địa chỉ rồi chọn dấu trang trong gợi ý.
 4. Một số trình duyệt mobile chặn bookmarklet `javascript:` (nhất là khi dán vào thanh địa chỉ). Khi đó hãy dùng Chrome/Edge trên PC, hoặc trình duyệt hỗ trợ bookmarklet (Kiwi Browser, Firefox mobile bản hỗ trợ add-on…), hoặc cài Tampermonkey/Violentmonkey rồi thêm script trỏ tới CDN ở trên.
 
-> **Nâng cấp lên V5.3.0:** thay URL dấu trang bằng dòng trên, tải lại Azota rồi bấm dấu trang. Bản cũ ghim tag nên không tự cập nhật.
+> **Nâng cấp lên V5.3.1:** thay URL dấu trang bằng dòng trên, tải lại Azota rồi bấm dấu trang. Bản cũ ghim tag nên không tự cập nhật.
 
 ## 2. Sử dụng
 
@@ -74,7 +74,7 @@ Tab **Cấu hình**:
 | Nhà cung cấp | Groq (mặc định), OpenRouter, xKiro, Google Gemini, OpenAI, hoặc OpenAI-compatible (tự nhập) |
 | API Key | Lưu mã hóa AES-GCM trong trình duyệt (hoặc chỉ phiên nếu bỏ chọn lưu lâu dài). Có nút Hiện/Ẩn |
 | Base URL | Để trống = mặc định của provider; hỗ trợ endpoint tùy chỉnh (OpenAI-compatible hoặc `...:generateContent`) |
-| Model | Dán API Key → **📥 Tải danh sách model theo API Key** → **Chọn model** hoặc nhập tay → **Kiểm tra kết nối**. Tải danh sách không tự lưu key. Một số provider trả danh mục chung, cần kiểm tra kết nối để xác nhận quyền dùng model. |
+| Model | Chọn nhà cung cấp, nhập Base URL nếu cần, rồi dán API Key. Danh sách tự tải. Có thể bấm **📥 Tải danh sách model** để tải lại, kể cả với key đã lưu. Chọn model hoặc nhập ID → **Lưu cấu hình**. |
 | Gửi hình ảnh câu hỏi cho AI | Gửi tối đa 2 ảnh (chuyển sang JPEG data URL) cho model hỗ trợ vision |
 | Tự động nhờ AI giải thích câu khớp ngân hàng | Tốn quota; mặc định tắt |
 | Tự phân tích câu đang xem khi mở panel | Mặc định tắt |
@@ -84,17 +84,23 @@ Tab **Cấu hình**:
 
 Các nút: **💾 Lưu cấu hình**, **🔌 Kiểm tra kết nối**, **📥 Tải danh sách model**, **Xoá API Key**, **Xoá toàn bộ cấu hình AI**, **Đặt lại bộ đếm hạn mức**.
 
+**Chọn model miễn phí (mọi nhà cung cấp):**
+
+- Danh sách hiện tất cả, xếp **Miễn phí** trước **Chưa rõ giá** và **Trả phí**. Bật **Chỉ miễn phí** để lọc. Nhãn dựa trên nhóm truy cập, đơn giá API hoặc tuyến miễn phí của OpenRouter. Khi nhà cung cấp không trả giá, model có thể dùng được theo gói của bạn nhưng được ghi **Chưa rõ giá**.
+- Tải danh sách chỉ truy vấn danh mục bằng key vừa nhập, không tự lưu key và không gọi thử từng model. Một số API trả danh mục chung, không xác nhận quyền hoặc hạn mức của key. **Kiểm tra kết nối** lưu cấu hình và gửi một yêu cầu đến model bạn chọn.
+- Đổi key, nhà cung cấp hoặc Base URL sẽ xoá lựa chọn trong biểu mẫu. Khi đổi URL, bấm tải lại. Bản này không ngầm dùng model mặc định khi ô model trống. Nếu trước đây dùng mặc định, hãy chọn và lưu model một lần.
+
 ### Cache
 
 Tab **Cache**: xem số mục và dung lượng cache, **Xoá cache**, **Đặt lại bộ đếm hạn mức hôm nay**. Xoá cache không xoá API Key.
 
 ## 3. Provider mặc định
 
-| Provider | Base URL mặc định | Model mặc định | Hạn mức/ngày tham khảo | Nơi lấy key |
+| Provider | Base URL mặc định | Ví dụ ID model | Hạn mức/ngày tham khảo | Nơi lấy key |
 |---|---|---|---|---|
 | `groq` (mặc định) | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | 1000 request | https://console.groq.com/keys |
 | `openrouter` | `https://openrouter.ai/api/v1` | `openrouter/free` | 50 request | https://openrouter.ai/keys |
-| `xkiro` | `https://api.xkiro.com/v1` | `openai/gpt-5.6-sol` | 0 (không giới hạn nội bộ) | Dùng key xKiro của bạn |
+| `xkiro` | `https://api.xkiro.com/v1` | `deepseek/deepseek-v4.1-flash-free` | 0 (không giới hạn nội bộ) | Dùng key xKiro của bạn |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `gemini-2.0-flash` | 200 request | https://aistudio.google.com/apikey |
 | `openai` | `https://api.openai.com/v1` | `gpt-4o-mini` | 0 (không giới hạn nội bộ) | https://platform.openai.com/api-keys |
 | `custom` | (tự nhập) | (tự nhập) | 0 (không giới hạn nội bộ) | — |
@@ -147,7 +153,7 @@ Luồng dữ liệu: `extractQuestions` (đọc DOM) → `analyzeQuestion` → `
 ## 6. Giới hạn đã biết
 
 - Bộ test dùng **mock fetch + key giả**; chưa kiểm chứng đầu-cuối với key thật của từng provider (cần key của bạn để thử).
-- Tên model mặc định (nhất là `gemini-2.0-flash`, `openrouter/free`) có thể bị provider đổi/thay thế theo thời gian; dùng nút tải danh sách model hoặc nhập tay.
+- Tên model có thể bị provider đổi/thay thế theo thời gian; dùng nút tải danh sách model hoặc nhập tay.
 - Kiểm thử dùng mẫu DOM mô phỏng. Nếu giao diện Azota khác mẫu hoặc đề chưa tải, bảng có thể báo “Chưa thấy câu hỏi”.
 - Một số trình duyệt mobile hạn chế bookmarklet `javascript:`; xem hướng dẫn ở mục 1.
 - V4 vẫn tự nạp `display.js` từ CDN cũ như bản gốc (không thay đổi).

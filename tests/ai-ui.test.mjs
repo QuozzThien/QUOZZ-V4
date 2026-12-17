@@ -152,6 +152,7 @@ test('integration: V4 intact + AI panel flow on a review page', async () => {
     assert.ok(keyIn, 'API key field');
     assert.equal(root.querySelectorAll('input.aza-ai-in').length >= 4, true);
     keyIn.value = 'gsk_test_ui_key_1234567890';
+    root.querySelector('input[list="aza-ai-models"]').value = 'llama-3.3-70b-versatile';
     buttonByText(root, 'Lưu cấu hình').click();
     await waitFor(() => /Đã lưu cấu hình/.test(root.textContent), 3000, 'config saved');
 
@@ -314,7 +315,7 @@ test('live test page: AI suggests answers without clicking or filling anything o
     assert.ok(buttonByText(root, 'Quét toàn bộ trang'));
 
     // Configure API key (encrypted) + state refresh.
-    await w.AZA_AI.saveConfig({ provider: 'groq', apiKey: 'gsk_test_live_key_1234567890', sendImages: false, maxRetries: 0 });
+    await w.AZA_AI.saveConfig({ provider: 'groq', model:'test-chat', apiKey: 'gsk_test_live_key_1234567890', sendImages: false, maxRetries: 0 });
     w.__AZA5_AI_UI__.state.cfg = await w.AZA_AI.getConfig();
 
     // Analyze current question: AI suggestion shown, page untouched.
@@ -360,6 +361,7 @@ test('live: switching steps drops late answers and shows the actual step number'
     await waitFor(() => w.__AZA5_AI_UI__?.state.cfg);
     const ui = w.__AZA5_AI_UI__;
     ui.state.cfg.apiKey = 'gsk_test_step';
+    ui.state.cfg.model = 'test-chat';
     ui.open();
     const root = w.document.getElementById('aza-ai-root');
     buttonByText(root, 'Phân tích câu đang xem').click();
@@ -400,7 +402,7 @@ test('auto next: closed panel checks bank before AI, ignores a late answer and s
     runBundle(dom);
     await waitFor(() => w.__AZA5_AI_UI__?.state.cfg);
     const ui = w.__AZA5_AI_UI__;
-    Object.assign(ui.state.cfg, { apiKey: 'gsk_test_auto', autoExplainBank: true });
+    Object.assign(ui.state.cfg, { apiKey: 'gsk_test_auto', model:'test-chat', autoExplainBank: true });
     w.__AZA4__.loadBank([{type:'sa', q:'Thủ đô nước Việt Nam là gì?', answers:['Hà Nội']}]);
     doc.querySelector('.aza-splash').click();
     await waitFor(() => !doc.querySelector('.aza-splash'));
@@ -457,6 +459,7 @@ test('auto next: fast scrolling to a new question triggers one lookup, not one p
     runBundle(dom);
     await waitFor(() => w.__AZA5_AI_UI__?.state.cfg);
     w.__AZA5_AI_UI__.state.cfg.apiKey = 'gsk_test_scroll';
+    w.__AZA5_AI_UI__.state.cfg.model = 'test-chat';
     w.document.querySelector('.aza-splash').click();
     await waitFor(() => !w.document.querySelector('.aza-splash'));
     pos = 1;
@@ -513,12 +516,85 @@ async function autoPage(t, { html = autoMC, locked = false, bank = [], accept = 
   await waitFor(() => w.__AZA5_AI_UI__?.state.cfg);
   const ui = w.__AZA5_AI_UI__;
   ui.state.cfg.apiKey = 'gsk_fixture';
+  ui.state.cfg.model = 'test-chat';
   const mode = buttonByText(doc, 'Auto AI');
   assert.ok(mode, 'mode in AUTO menu');
   const startButton = buttonByText(doc,'START');
   function start() { mode.click(); startButton.click(); }
   return {w, doc, ui, mode, start, startButton, actions, calls, clicks, bank: () => JSON.parse(w.localStorage.getItem('apa_bank'))};
 }
+
+async function modelPage(t,fetchMock) {
+  const dom = makeDom({url:'https://azota.vn/vi/test/take/abc',html:'<main></main>',fetchMock});
+  const w = dom.window;
+  t.after(()=>w.close());
+  runBundle(dom);
+  await waitFor(()=>w.__AZA5_AI_UI__?.state.cfg);
+  w.__AZA5_AI_UI__.open();
+  const root = w.document.getElementById('aza-ai-root');
+  buttonByText(root,'Cấu hình').click();
+  function type(input,value) {
+    input.value=value;
+    input.dispatchEvent(new w.Event('input',{bubbles:true}));
+  }
+  return {w,root,type,key:root.querySelector('input[type=password]'),base:root.querySelector('input[type=url]'),
+    picker:root.querySelector('select[aria-label="Chọn model"]'),model:root.querySelector('input[list]')};
+}
+
+test('free picker: typing key loads all, free first, filters and sends only the selected ID',async t=>{
+  const calls=[];
+  const {w,root,key,picker,type,model}=await modelPage(t,async(url,init)=>{
+    calls.push({url,init});
+    return init.method==='GET'?jsonResponse({data:[
+      {id:'a',access_tier:'paid'}, {id:'b'}, {id:'z',access_tier:'free'}
+    ]}):openAIResponse('pong');
+  });
+  type(key,'partial');
+  type(key,'fixture');
+  await waitFor(()=>calls.length,1600,'automatic model lookup');
+  assert.equal(calls[0].init.headers.Authorization,'Bearer fixture');
+  assert.deepEqual([...picker.options].slice(1).map(o=>o.value),['z','b','a']);
+  assert.match(picker.options[1].text,/Miễn phí/);
+  assert.match(picker.options[2].text,/Chưa rõ/);
+  assert.match(picker.options[3].text,/Trả phí/);
+  assert.equal(model.value,'');
+  buttonByText(root,'Kiểm tra kết nối').click();
+  await waitFor(()=>/chọn model/i.test(w.__AZA5_AI_UI__.state.status));
+  assert.equal(calls.length,1);
+  assert.equal((await w.AZA_AI.getConfig()).apiKey,'');
+  const filter=[...root.querySelectorAll('label')].find(l=>l.textContent.includes('Chỉ miễn phí'));
+  filter.querySelector('input').click();
+  assert.deepEqual([...picker.options].map(o=>o.value),['','z']);
+  picker.value='z';
+  picker.dispatchEvent(new w.Event('change'));
+  buttonByText(root,'Kiểm tra kết nối').click();
+  await waitFor(()=>calls.length===2);
+  assert.equal(JSON.parse(calls[1].init.body).model,'z');
+});
+
+test('free picker: stale key response cannot override new list, editing URL never auto-sends key',async t=>{
+  const requests=[];
+  const {root,key,base,type,picker,model,w}=await modelPage(t,(url,init)=>new Promise(resolve=>requests.push({init,resolve})));
+  type(key,'old-key');
+  buttonByText(root,'Tải danh sách model').click();
+  await waitFor(()=>requests.length===1);
+  type(key,'new-key');
+  buttonByText(root,'Tải danh sách model').click();
+  await waitFor(()=>requests.length===2);
+  requests[1].resolve(jsonResponse({data:[{id:'new'}]}));
+  await waitFor(()=>picker.querySelector('option[value="new"]'));
+  requests[0].resolve(jsonResponse({data:[{id:'old'}]}));
+  await sleep(30);
+  assert.equal(picker.querySelector('option[value="old"]'),null);
+  picker.value='new';
+  picker.dispatchEvent(new w.Event('change'));
+  type(key,'another-key');
+  assert.equal(model.value,'');
+  type(base,'https://example.org/v1');
+  await sleep(900);
+  assert.equal(requests.length,2);
+  assert.equal(picker.querySelector('option[value="new"]'),null);
+});
 
 test('xKiro: choose a model using unsaved key, then use the selected model for chat', async t => {
   const requests = [];

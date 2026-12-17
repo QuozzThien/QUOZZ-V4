@@ -25,7 +25,7 @@ function freshEnv(overrides = {}) {
 const CFG = {
   provider: 'groq',
   apiKey: 'gsk_test_mock_key_1234567890',
-  model: '',
+  model: 'llama-3.3-70b-versatile',
   baseUrl: '',
   timeoutMs: 45000,
   maxRetries: 0
@@ -136,9 +136,62 @@ test('buildRequest: groq request shape + image parts', () => {
   assert.equal(body.messages[1].content[1].image_url.url, 'data:image/jpeg;base64,AAAA');
 });
 
-test('xKiro default matches provided example; custom model discovery needs no model', async () => {
+test('catalog: no provider sends a chat without explicit model selection', async () => {
+  const env = freshEnv({fetch:scriptedFetch([openAIResponse('pong')])});
+  for (const provider of ['groq','openrouter','xkiro','gemini','openai','custom']) {
+    const cfg = {provider,apiKey:'fixture',baseUrl:provider==='custom'?'https://example.org/v1':''};
+    await assert.rejects(async()=>ai.testConnection(cfg), e => e.code==='NO_MODEL');
+  }
+  assert.equal(env.fetch.calls.length,0);
+});
+
+test('catalog: xKiro pricing and tier, unknown null prices and explicit paid precedence', async () => {
+  freshEnv({fetch:scriptedFetch([jsonResponse({data:[
+    {id:'a:free',access_tier:'premium'}, {id:'b',pricing:{input:null,output:0}},
+    {id:'z',access_tier:'free'}, {id:'x',pricing:{input:'0',output:0}},
+    {id:'cheap',access_tier:'paid'}, {id:'billing',pricing:{input:0,output:0.01}},
+    {id:'z',access_tier:'free'}, {id:'m',pricing:{input:'',output:0}}
+  ]})])});
+  const rows = await ai.fetchModelCatalog({provider:'xkiro',apiKey:'fixture'});
+  assert.deepEqual(rows.map(r=>[r.id,r.tier]),[
+    ['x','free'],['z','free'],['b','unknown'],['m','unknown'],
+    ['a:free','paid'],['billing','paid'],['cheap','paid']
+  ]);
+});
+
+test('catalog: OpenRouter free routes and zero prices; per-request fees are not free', async () => {
+  freshEnv({fetch:scriptedFetch([jsonResponse({data:[
+    {id:'chat',pricing:{prompt:'0',completion:'0',request:'0.01'}},
+    {id:'openrouter/free'}, {id:'m:free'}, {id:'zero',pricing:{prompt:'0',completion:'0'}},
+    {id:'no-price',pricing:{prompt:'0'}}, {id:'other',pricing:{prompt:'-1',completion:'-1'}}
+  ]})])});
+  const rows=await ai.fetchModelCatalog({provider:'openrouter',apiKey:'fixture'});
+  assert.deepEqual(rows.map(r=>r.tier),['free','free','free','unknown','unknown','paid']);
+});
+
+test('catalog: Groq, OpenAI and custom key authentication, no guessing based on names',async()=>{
+  for (const provider of ['groq','openai','custom']) {
+    const env=freshEnv({fetch:scriptedFetch([jsonResponse({data:['demo-free',{id:'chat:free'}]})])});
+    const rows=await ai.fetchModelCatalog({provider,apiKey:'fixture',baseUrl:provider==='custom'?'https://example.org/v1':''});
+    assert.deepEqual(rows.map(r=>r.tier),['unknown','unknown']);
+    assert.equal(env.fetch.calls[0].init.headers.Authorization,'Bearer fixture');
+  }
+});
+
+test('catalog: Gemini loads subsequent pages with entered key and unknown prices', async()=>{
+  const env=freshEnv({fetch:scriptedFetch([
+    jsonResponse({models:[{name:'models/a'}],nextPageToken:'next+1'}),
+    jsonResponse({models:[{name:'models/b'}]})
+  ])});
+  const rows=await ai.fetchModelCatalog({provider:'gemini',apiKey:'fixture'});
+  assert.deepEqual(rows,[{id:'a',tier:'unknown'},{id:'b',tier:'unknown'}]);
+  assert.match(env.fetch.calls[1].url,/pageToken=next%2B1/);
+  assert.equal(env.fetch.calls[1].init.headers['x-goog-api-key'],'fixture');
+});
+
+test('xKiro explicit selection matches provided example; custom discovery needs no model', async () => {
   const env = freshEnv({fetch:scriptedFetch([jsonResponse({data:[{id:'demo'}]})])});
-  const cfg = I.normalizeConfig({provider:'xkiro',apiKey:'fixture'});
+  const cfg = I.normalizeConfig({provider:'xkiro',apiKey:'fixture',model:'openai/gpt-5.6-sol'});
   assert.equal(I.buildRequest(cfg,[{role:'user',content:'Hello'}],{}).model,'openai/gpt-5.6-sol');
   const list = await ai.fetchModels({provider:'custom',baseUrl:'https://api.example.com/v1/chat/completions',apiKey:'fixture',model:''});
   assert.deepEqual(list,['demo']);
@@ -146,7 +199,7 @@ test('xKiro default matches provided example; custom model discovery needs no mo
 });
 
 test('buildRequest: openrouter headers and custom endpoint variants', () => {
-  const or = I.normalizeConfig({ provider: 'openrouter', apiKey: 'sk-or-test-123456' });
+  const or = I.normalizeConfig({ provider: 'openrouter', apiKey: 'sk-or-test-123456', model:'openrouter/free' });
   const r1 = I.buildRequest(or, [{ role: 'user', content: 'hi' }], {});
   assert.equal(r1.url, 'https://openrouter.ai/api/v1/chat/completions');
   assert.equal(r1.model, 'openrouter/free');
@@ -166,7 +219,7 @@ test('buildRequest: openrouter headers and custom endpoint variants', () => {
 });
 
 test('buildRequest: gemini endpoint, header and payload', () => {
-  const cfg = I.normalizeConfig({ provider: 'gemini', apiKey: 'AIzaTestMockKey1234567890' });
+  const cfg = I.normalizeConfig({ provider: 'gemini', apiKey: 'AIzaTestMockKey1234567890', model:'gemini-2.0-flash' });
   const req = I.buildRequest(cfg, [
     { role: 'system', content: 'sys rules' },
     { role: 'user', content: 'question' },
@@ -244,7 +297,7 @@ test('chat: success records usage and returns normalized text', async () => {
 test('chat: gemini request goes through :generateContent', async () => {
   const env = freshEnv();
   env.fetch = scriptedFetch([geminiResponse('{"answer":"A"}')]);
-  const res = await ai.chat({ provider: 'gemini', apiKey: 'AIzaTestMockKey1234567890', maxRetries: 0 }, [{ role: 'user', content: 'hi' }], {});
+  const res = await ai.chat({ provider: 'gemini', apiKey: 'AIzaTestMockKey1234567890', model:'gemini-2.0-flash', maxRetries: 0 }, [{ role: 'user', content: 'hi' }], {});
   assert.equal(res.text, '{"answer":"A"}');
   assert.equal(res.provider, 'gemini');
   assert.match(env.fetch.calls[0].url, /gemini-2\.0-flash:generateContent$/);
@@ -897,7 +950,7 @@ test('analyzeQuestion: live question (no official) uses bank-first then AI fallb
   assert.equal(env.fetch.calls.length, 0);
 
   env.fetch = scriptedFetch([openAIResponse('{"answer":"B","confidence":0.9,"explanation":"2+2=4"}')]);
-  const res = await ai.analyzeQuestion(q, { provider: 'groq', apiKey: 'gsk_test_live', maxRetries: 0, sendImages: false }, {});
+  const res = await ai.analyzeQuestion(q, { provider: 'groq', apiKey: 'gsk_test_live', model:CFG.model, maxRetries: 0, sendImages: false }, {});
   assert.equal(res.source, 'ai');
   assert.equal(res.answerText, 'B. 4');
   assert.equal(res.comparison.status, 'unknown');

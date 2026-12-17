@@ -22,7 +22,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.3.0';
+  var VERSION = '5.3.1';
   var PROMPT_VERSION = 'v5-3';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -245,7 +245,7 @@
     xkiro: {
       id: 'xkiro', label: 'xKiro', kind: 'openai',
       baseUrl: 'https://api.xkiro.com/v1',
-      defaultModel: 'openai/gpt-5.6-sol', models: ['openai/gpt-5.6-sol'],
+      defaultModel: '', models: [],
       requiresKey: true, freeLimit: 0, keyUrl: '', docs: ''
     },
     gemini: {
@@ -583,7 +583,7 @@
   function resolveProvider(cfg) {
     var preset = PROVIDERS[cfg.provider] || PROVIDERS.groq;
     var baseUrl = String(cfg.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
-    var model = String(cfg.model || preset.defaultModel || '').trim();
+    var model = String(cfg.model || '').trim();
     var kind = preset.kind;
     if (/generativelanguage\.googleapis\.com/i.test(baseUrl)) kind = 'gemini';
     return Object.assign({}, preset, {
@@ -610,7 +610,7 @@
   function assertUsable(cfg, p, listing) {
     if (!p.baseUrl) throw new AIError('Chưa nhập Base URL.', { code: 'NO_BASE_URL', provider: p.id });
     if (p.requiresKey && !p.apiKey) throw new AIError('Chưa nhập API Key cho ' + p.label + '.', { code: 'NO_KEY', provider: p.id });
-    if (!listing && !p.model) throw new AIError('Chưa nhập Model.', { code: 'NO_MODEL', provider: p.id });
+    if (!listing && !p.model) throw new AIError('Hãy chọn model trong Cấu hình trước khi gọi AI.', { code: 'NO_MODEL', provider: p.id });
     if (!/^https?:\/\//i.test(p.baseUrl)) throw new AIError('Base URL phải bắt đầu bằng https:// (hoặc http://localhost khi thử nghiệm).', { code: 'BAD_URL', provider: p.id });
     if (/^http:\/\//i.test(p.baseUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(p.baseUrl)) {
       throw new AIError('Azota chạy HTTPS nên Base URL http:// sẽ bị trình duyệt chặn. Hãy dùng https:// hoặc localhost.', { code: 'MIXED_CONTENT', provider: p.id });
@@ -929,33 +929,65 @@
     });
   }
 
-  async function fetchModels(cfg, signal) {
+  // A catalog is not an entitlement check. Never treat missing/null prices
+  // or a provider's free daily quota as proof that a model is free.
+  function modelTier(provider, id, model) {
+    var tier = String(model.access_tier || '').toLowerCase();
+    var pricing = model.pricing || {};
+    function amount(value) {
+      if (typeof value === 'number') return value;
+      return typeof value === 'string' && value.trim() ? Number(value) : NaN;
+    }
+    var input = amount(pricing.prompt ?? pricing.input);
+    var output = amount(pricing.completion ?? pricing.output);
+    if (tier === 'paid' || tier === 'premium' || model.is_free === false ||
+        input > 0 || output > 0 || amount(pricing.request) > 0 || amount(pricing.image) > 0) return 'paid';
+    if (tier === 'free' || model.is_free === true || (input === 0 && output === 0)) return 'free';
+    if (provider === 'openrouter' && (id === 'openrouter/free' || id.endsWith(':free'))) return 'free';
+    return 'unknown';
+  }
+
+  async function fetchModelCatalog(cfg, signal) {
     cfg = normalizeConfig(cfg);
     var p = resolveProvider(cfg);
     assertUsable(cfg, p, true);
     var url, headers = {};
     if (p.kind === 'gemini') {
-      url = p.baseUrl.replace(/\/+$/, '') + '/models?pageSize=100';
+      url = p.baseUrl.replace(/\/models\/[^/]+:generateContent$/i, '') + '/models?pageSize=100';
       if (p.apiKey) headers['x-goog-api-key'] = p.apiKey;
     } else {
       url = p.baseUrl.replace(/\/chat\/completions$/i, '') + '/models';
       if (p.apiKey) headers.Authorization = 'Bearer ' + p.apiKey;
     }
-    return requestWithTimeout(url, { method: 'GET', headers: headers }, 20000, signal).then(function (res) {
-      if (!res.ok) return errorFromResponse(res, cfg).then(function (e) { throw e; });
-      return res.json().then(function (data) {
-        var list = [];
-        if (p.kind === 'gemini') {
-          (data.models || []).forEach(function (m) { if (m && m.name) list.push(String(m.name).replace(/^models\//, '')); });
-        } else {
-          (data.data || data.models || []).forEach(function (m) {
-            if (typeof m === 'string') list.push(m);
-            else if (m && (m.id || m.name)) list.push(m.id || m.name);
-          });
-        }
-        return Array.from(new Set(list.filter(function (id) { return typeof id === 'string' && id.trim(); }))).sort();
+    var entries = new Map(), seen = new Set(), token = '';
+    var rank = { free:0, unknown:1, paid:2 };
+    do {
+      seen.add(token);
+      var page = url + (token ? '&pageToken=' + encodeURIComponent(token) : '');
+      var res = await requestWithTimeout(page, { method: 'GET', headers: headers }, 20000, signal);
+      if (!res.ok) throw await errorFromResponse(res, cfg);
+      var data = await res.json();
+      var models = Array.isArray(data) ? data : data && (data.data || data.models);
+      if (!Array.isArray(models)) throw new AIError('Danh sách model không hợp lệ.', {code:'BAD_MODELS'});
+      models.forEach(function (m) {
+        var id = typeof m === 'string' ? m : m && (m.id || m.name);
+        if (typeof id !== 'string' || !id.trim()) return;
+        id = id.trim();
+        if (p.kind === 'gemini') id = id.replace(/^models\//, '');
+        var tier = modelTier(p.id, id, m);
+        var prior = entries.get(id);
+        if (!prior || rank[tier] > rank[prior.tier]) entries.set(id, {id:id, tier:tier});
       });
+      token = p.kind === 'gemini' && data.nextPageToken;
+    } while (token && !seen.has(token) && seen.size < 50);
+    return Array.from(entries.values()).sort(function (a,b) {
+      return rank[a.tier] - rank[b.tier] || a.id.localeCompare(b.id);
     });
+  }
+
+  async function fetchModels(cfg, signal) {
+    var rows = await fetchModelCatalog(cfg, signal);
+    return rows.map(function (row) { return row.id; }).sort();
   }
 
   /* ------------------------------------------------------------------ */
@@ -1848,7 +1880,7 @@
     var imagesP = cfg.sendImages && q.images && q.images.length ? collectImageData(q, 2) : Promise.resolve([]);
     return imagesP.then(function (images) {
       var parts = {
-        v: PROMPT_VERSION, mode: 'answer', provider: cfg.provider, model: cfg.model || (PROVIDERS[cfg.provider] || {}).defaultModel,
+        v: PROMPT_VERSION, mode: 'answer', provider: cfg.provider, model: cfg.model,
         type: q.type, q: q.q, options: q.options, statements: q.statements,
         images: images.map(function (i) { return i.hash; }), imageKey: q.imageKey || undefined
       };
@@ -1898,7 +1930,7 @@
     cfg = normalizeConfig(cfg);
     var known = formatBankAnswer(item).answerText;
     var key = cacheKey({
-      v: PROMPT_VERSION, mode: 'explain', provider: cfg.provider, model: cfg.model || (PROVIDERS[cfg.provider] || {}).defaultModel,
+      v: PROMPT_VERSION, mode: 'explain', provider: cfg.provider, model: cfg.model,
       type: q.type, q: q.q, options: q.options, statements: q.statements, known: known, live: !!q.live
     });
     var cached = getCached(key, cfg.cacheTtlDays);
@@ -1969,6 +2001,7 @@
     chat: chat,
     testConnection: testConnection,
     fetchModels: fetchModels,
+    fetchModelCatalog: fetchModelCatalog,
     buildQuestionPrompt: buildQuestionPrompt,
     parseAIJSON: parseAIJSON,
     finalAnswer: finalAnswer,
@@ -4314,8 +4347,7 @@ const autoAI = (() => {
 
   function currentModel() {
     if (!state.cfg) return '';
-    var p = AI.getPreset(state.cfg.provider) || {};
-    return state.cfg.model || p.defaultModel || '';
+    return state.cfg.model || '';
   }
 
   function setStatus(msg, isErr) {
@@ -4791,8 +4823,10 @@ const autoAI = (() => {
     return lab;
   }
 
+  var cancelModelLookup;
   function renderSettings() {
     if (!els.settingsBody || !state.cfg) return;
+    if (cancelModelLookup) cancelModelLookup();
     clear(els.settingsBody);
     var cfg = state.cfg;
     var preset = AI.getPreset(cfg.provider) || {};
@@ -4840,28 +4874,45 @@ const autoAI = (() => {
     // Model
     var modelIn = el('input', 'aza-ai-in');
     modelIn.type = 'text'; modelIn.autocomplete = 'off'; modelIn.spellcheck = false;
-    modelIn.placeholder = preset.defaultModel || 'tên model';
+    modelIn.placeholder = 'Chọn phía trên hoặc nhập ID model';
     modelIn.value = cfg.model || '';
     var dlId = 'aza-ai-models';
     var dl = document.createElement('datalist'); dl.id = dlId;
     var picker = el('select', 'aza-ai-sel');
     picker.setAttribute('aria-label', 'Chọn model');
-    var modelRequest;
-    function populateModels(list) {
+    var modelRequest, modelTimer, catalog = [];
+    var tierLabel = { free:'Miễn phí', unknown:'Chưa rõ giá', paid:'Trả phí' };
+    var summary = el('div', 'aza-ai-note');
+    var freeOnly = check('Chỉ miễn phí', false, function (checked) {
+      if (checked && !catalog.some(function (m) { return m.id === modelIn.value && m.tier === 'free'; })) modelIn.value = '';
+      populateModels();
+    });
+    function populateModels() {
+      var free = catalog.filter(function (m) { return m.tier === 'free'; });
+      var list = freeOnly._input.checked ? free : catalog;
       clear(dl);
       clear(picker);
-      picker.add(new Option('Chọn model (' + list.length + ') hoặc nhập tay', ''));
-      list.forEach(function (id) {
-        picker.add(new Option(id,id));
-        dl.appendChild(new Option(id,id));
+      summary.textContent = catalog.length ? (free.length ? free.length + '/' + catalog.length + ' model miễn phí.' :
+        'Không có model được xác nhận miễn phí trong ' + catalog.length + ' model.') + ' Quyền dùng tùy API Key.' :
+        'Dán API Key để tự tải model hoặc bấm tải lại.';
+      picker.add(new Option('Chọn model (' + list.length + ')', ''));
+      list.forEach(function (m) {
+        picker.add(new Option(tierLabel[m.tier] + ' · ' + m.id, m.id));
+        dl.appendChild(new Option(tierLabel[m.tier], m.id));
       });
-      picker.value = list.includes(modelIn.value) ? modelIn.value : '';
+      picker.value = list.some(function (m) { return m.id === modelIn.value; }) ? modelIn.value : '';
     }
-    populateModels(preset.models || []);
+    populateModels();
     picker.onchange = function () { modelIn.value = picker.value; };
-    modelIn.oninput = function () { picker.value = modelIn.value; };
+    modelIn.oninput = function () {
+      if (freeOnly._input.checked) { freeOnly._input.checked = false; populateModels(); }
+      picker.value = modelIn.value;
+      if (picker.selectedIndex < 0) picker.selectedIndex = 0;
+    };
     var loadSlot = el('div');
     els.settingsBody.appendChild(loadSlot);
+    els.settingsBody.appendChild(summary);
+    els.settingsBody.appendChild(freeOnly);
     els.settingsBody.appendChild(field('Chọn model', picker));
     modelIn.setAttribute('list', dlId);
     els.settingsBody.appendChild(field('Model (có thể nhập tay)', modelIn));
@@ -4944,6 +4995,7 @@ const autoAI = (() => {
 
     var bTest = btn('🔌 Kiểm tra kết nối', '', function () {
       var patch = readForm();
+      if (!patch.model) { setStatus('Hãy chọn model trước khi kiểm tra kết nối.', true); return; }
       setStatus('Đang lưu và kiểm tra kết nối...');
       bTest.disabled = true;
       AI.saveConfig(patch).then(function (next) {
@@ -4961,30 +5013,50 @@ const autoAI = (() => {
       });
     });
 
-    function resetModels() {
+    cancelModelLookup = function () {
+      clearTimeout(modelTimer);
       if (modelRequest) modelRequest.abort();
       modelRequest = null;
       bModels.disabled = false;
-      populateModels(AI.getPreset(sel.value).models || []);
+    };
+    function resetModels() {
+      cancelModelLookup();
+      modelIn.value = '';
+      catalog = [];
+      freeOnly._input.checked = false;
+      populateModels();
+      setStatus('');
     }
-    keyIn.oninput = baseIn.oninput = resetModels;
-    var bModels = btn('📥 Tải danh sách model theo API Key', '', function () {
+    // Only key entry schedules discovery. Do not send a saved key to a URL
+    // while it is being edited; a manual reload is available at any time.
+    baseIn.oninput = resetModels;
+    keyIn.oninput = function () {
+      resetModels();
+      if (keyIn.value.trim() && (baseIn.value.trim() || AI.getPreset(sel.value).baseUrl)) {
+        modelTimer = setTimeout(loadModels, 550);
+      }
+    };
+    var bModels = btn('📥 Tải danh sách model theo API Key', '', loadModels);
+    function loadModels() {
+      if (!picker.isConnected || !state.open || state.tab !== 'settings') return;
+      cancelModelLookup();
       var patch = readForm();
       var request = modelRequest = new AbortController();
       bModels.disabled = true;
       setStatus('Đang tải danh sách model...');
-      AI.fetchModels(patch, request.signal).then(function (list) {
+      AI.fetchModelCatalog(patch, request.signal).then(function (list) {
         if (request !== modelRequest || !picker.isConnected) return;
         bModels.disabled = false;
-        if (!list || !list.length) { setStatus('Provider không trả về model nào.', true); return; }
-        populateModels(list);
+        catalog = list;
+        populateModels();
+        if (!list.length) { setStatus('Provider không trả về model nào.', true); return; }
         setStatus('Đã tải ' + list.length + ' model. Chọn model rồi lưu cấu hình.');
       }).catch(function (e) {
         if (request !== modelRequest || !picker.isConnected) return;
         bModels.disabled = false;
         setStatus('Không tải được model: ' + e.message, true);
       });
-    });
+    }
 
     loadSlot.appendChild(bModels);
     els.settingsBody.appendChild(bSave);
@@ -5017,14 +5089,12 @@ const autoAI = (() => {
     sel.onchange = function () {
       var p = AI.getPreset(sel.value) || {};
       baseIn.placeholder = p.baseUrl || 'https://.../v1';
-      modelIn.placeholder = p.defaultModel || 'tên model';
       keyNote.hidden = !p.keyUrl;
       a.href = a.textContent = p.keyUrl || '';
       keyIn.placeholder = p.requiresKey ? 'Dán API Key vào đây' : 'Không bắt buộc với endpoint tự nhập';
       keyIn.type = 'password'; eye.textContent = 'Hiện';
       keyIn.value = sel.value === cfg.provider ? cfg.apiKey : '';
       baseIn.value = sel.value === cfg.provider ? cfg.baseUrl : '';
-      modelIn.value = sel.value === cfg.provider ? cfg.model : '';
       resetModels();
       limitIn.value = state.cfg.limits[sel.value] !== undefined ? state.cfg.limits[sel.value] : (p.freeLimit || 0);
     };
@@ -5063,6 +5133,7 @@ const autoAI = (() => {
   /* ------------------------------------------------------------------ */
 
   function switchTab(tab) {
+    if (tab !== 'settings' && cancelModelLookup) cancelModelLookup();
     state.tab = tab;
     ['review', 'settings', 'cache'].forEach(function (t) {
       if (els.tabs[t]) els.tabs[t].classList.toggle('on', t === tab);
@@ -5082,6 +5153,7 @@ const autoAI = (() => {
   }
 
   function setOpen(open) {
+    if (!open && cancelModelLookup) cancelModelLookup();
     state.open = !!open;
     if (els.panel) els.panel.hidden = !state.open;
     if (els.fab) els.fab.textContent = state.open ? '✕' : '🤖';

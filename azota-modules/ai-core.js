@@ -13,7 +13,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.3.0';
+  var VERSION = '5.3.1';
   var PROMPT_VERSION = 'v5-3';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -236,7 +236,7 @@
     xkiro: {
       id: 'xkiro', label: 'xKiro', kind: 'openai',
       baseUrl: 'https://api.xkiro.com/v1',
-      defaultModel: 'openai/gpt-5.6-sol', models: ['openai/gpt-5.6-sol'],
+      defaultModel: '', models: [],
       requiresKey: true, freeLimit: 0, keyUrl: '', docs: ''
     },
     gemini: {
@@ -574,7 +574,7 @@
   function resolveProvider(cfg) {
     var preset = PROVIDERS[cfg.provider] || PROVIDERS.groq;
     var baseUrl = String(cfg.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
-    var model = String(cfg.model || preset.defaultModel || '').trim();
+    var model = String(cfg.model || '').trim();
     var kind = preset.kind;
     if (/generativelanguage\.googleapis\.com/i.test(baseUrl)) kind = 'gemini';
     return Object.assign({}, preset, {
@@ -601,7 +601,7 @@
   function assertUsable(cfg, p, listing) {
     if (!p.baseUrl) throw new AIError('Chưa nhập Base URL.', { code: 'NO_BASE_URL', provider: p.id });
     if (p.requiresKey && !p.apiKey) throw new AIError('Chưa nhập API Key cho ' + p.label + '.', { code: 'NO_KEY', provider: p.id });
-    if (!listing && !p.model) throw new AIError('Chưa nhập Model.', { code: 'NO_MODEL', provider: p.id });
+    if (!listing && !p.model) throw new AIError('Hãy chọn model trong Cấu hình trước khi gọi AI.', { code: 'NO_MODEL', provider: p.id });
     if (!/^https?:\/\//i.test(p.baseUrl)) throw new AIError('Base URL phải bắt đầu bằng https:// (hoặc http://localhost khi thử nghiệm).', { code: 'BAD_URL', provider: p.id });
     if (/^http:\/\//i.test(p.baseUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(p.baseUrl)) {
       throw new AIError('Azota chạy HTTPS nên Base URL http:// sẽ bị trình duyệt chặn. Hãy dùng https:// hoặc localhost.', { code: 'MIXED_CONTENT', provider: p.id });
@@ -920,33 +920,65 @@
     });
   }
 
-  async function fetchModels(cfg, signal) {
+  // A catalog is not an entitlement check. Never treat missing/null prices
+  // or a provider's free daily quota as proof that a model is free.
+  function modelTier(provider, id, model) {
+    var tier = String(model.access_tier || '').toLowerCase();
+    var pricing = model.pricing || {};
+    function amount(value) {
+      if (typeof value === 'number') return value;
+      return typeof value === 'string' && value.trim() ? Number(value) : NaN;
+    }
+    var input = amount(pricing.prompt ?? pricing.input);
+    var output = amount(pricing.completion ?? pricing.output);
+    if (tier === 'paid' || tier === 'premium' || model.is_free === false ||
+        input > 0 || output > 0 || amount(pricing.request) > 0 || amount(pricing.image) > 0) return 'paid';
+    if (tier === 'free' || model.is_free === true || (input === 0 && output === 0)) return 'free';
+    if (provider === 'openrouter' && (id === 'openrouter/free' || id.endsWith(':free'))) return 'free';
+    return 'unknown';
+  }
+
+  async function fetchModelCatalog(cfg, signal) {
     cfg = normalizeConfig(cfg);
     var p = resolveProvider(cfg);
     assertUsable(cfg, p, true);
     var url, headers = {};
     if (p.kind === 'gemini') {
-      url = p.baseUrl.replace(/\/+$/, '') + '/models?pageSize=100';
+      url = p.baseUrl.replace(/\/models\/[^/]+:generateContent$/i, '') + '/models?pageSize=100';
       if (p.apiKey) headers['x-goog-api-key'] = p.apiKey;
     } else {
       url = p.baseUrl.replace(/\/chat\/completions$/i, '') + '/models';
       if (p.apiKey) headers.Authorization = 'Bearer ' + p.apiKey;
     }
-    return requestWithTimeout(url, { method: 'GET', headers: headers }, 20000, signal).then(function (res) {
-      if (!res.ok) return errorFromResponse(res, cfg).then(function (e) { throw e; });
-      return res.json().then(function (data) {
-        var list = [];
-        if (p.kind === 'gemini') {
-          (data.models || []).forEach(function (m) { if (m && m.name) list.push(String(m.name).replace(/^models\//, '')); });
-        } else {
-          (data.data || data.models || []).forEach(function (m) {
-            if (typeof m === 'string') list.push(m);
-            else if (m && (m.id || m.name)) list.push(m.id || m.name);
-          });
-        }
-        return Array.from(new Set(list.filter(function (id) { return typeof id === 'string' && id.trim(); }))).sort();
+    var entries = new Map(), seen = new Set(), token = '';
+    var rank = { free:0, unknown:1, paid:2 };
+    do {
+      seen.add(token);
+      var page = url + (token ? '&pageToken=' + encodeURIComponent(token) : '');
+      var res = await requestWithTimeout(page, { method: 'GET', headers: headers }, 20000, signal);
+      if (!res.ok) throw await errorFromResponse(res, cfg);
+      var data = await res.json();
+      var models = Array.isArray(data) ? data : data && (data.data || data.models);
+      if (!Array.isArray(models)) throw new AIError('Danh sách model không hợp lệ.', {code:'BAD_MODELS'});
+      models.forEach(function (m) {
+        var id = typeof m === 'string' ? m : m && (m.id || m.name);
+        if (typeof id !== 'string' || !id.trim()) return;
+        id = id.trim();
+        if (p.kind === 'gemini') id = id.replace(/^models\//, '');
+        var tier = modelTier(p.id, id, m);
+        var prior = entries.get(id);
+        if (!prior || rank[tier] > rank[prior.tier]) entries.set(id, {id:id, tier:tier});
       });
+      token = p.kind === 'gemini' && data.nextPageToken;
+    } while (token && !seen.has(token) && seen.size < 50);
+    return Array.from(entries.values()).sort(function (a,b) {
+      return rank[a.tier] - rank[b.tier] || a.id.localeCompare(b.id);
     });
+  }
+
+  async function fetchModels(cfg, signal) {
+    var rows = await fetchModelCatalog(cfg, signal);
+    return rows.map(function (row) { return row.id; }).sort();
   }
 
   /* ------------------------------------------------------------------ */
@@ -1839,7 +1871,7 @@
     var imagesP = cfg.sendImages && q.images && q.images.length ? collectImageData(q, 2) : Promise.resolve([]);
     return imagesP.then(function (images) {
       var parts = {
-        v: PROMPT_VERSION, mode: 'answer', provider: cfg.provider, model: cfg.model || (PROVIDERS[cfg.provider] || {}).defaultModel,
+        v: PROMPT_VERSION, mode: 'answer', provider: cfg.provider, model: cfg.model,
         type: q.type, q: q.q, options: q.options, statements: q.statements,
         images: images.map(function (i) { return i.hash; }), imageKey: q.imageKey || undefined
       };
@@ -1889,7 +1921,7 @@
     cfg = normalizeConfig(cfg);
     var known = formatBankAnswer(item).answerText;
     var key = cacheKey({
-      v: PROMPT_VERSION, mode: 'explain', provider: cfg.provider, model: cfg.model || (PROVIDERS[cfg.provider] || {}).defaultModel,
+      v: PROMPT_VERSION, mode: 'explain', provider: cfg.provider, model: cfg.model,
       type: q.type, q: q.q, options: q.options, statements: q.statements, known: known, live: !!q.live
     });
     var cached = getCached(key, cfg.cacheTtlDays);
@@ -1960,6 +1992,7 @@
     chat: chat,
     testConnection: testConnection,
     fetchModels: fetchModels,
+    fetchModelCatalog: fetchModelCatalog,
     buildQuestionPrompt: buildQuestionPrompt,
     parseAIJSON: parseAIJSON,
     finalAnswer: finalAnswer,
