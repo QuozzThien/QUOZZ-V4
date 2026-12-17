@@ -667,10 +667,7 @@
     var modelRequest, modelTimer, catalog = [];
     var tierLabel = { free:'Miễn phí', unknown:'Chưa rõ giá', paid:'Trả phí' };
     var summary = el('div', 'aza-ai-note');
-    var freeOnly = check('Chỉ miễn phí', false, function (checked) {
-      if (checked && !catalog.some(function (m) { return m.id === modelIn.value && m.tier === 'free'; })) modelIn.value = '';
-      populateModels();
-    });
+    var freeOnly = check('Chỉ miễn phí', false, populateModels);
     function populateModels() {
       var free = catalog.filter(function (m) { return m.tier === 'free'; });
       var list = freeOnly._input.checked ? free : catalog;
@@ -685,6 +682,7 @@
         dl.appendChild(new Option(tierLabel[m.tier], m.id));
       });
       picker.value = list.some(function (m) { return m.id === modelIn.value; }) ? modelIn.value : '';
+      if (freeOnly._input.checked && !picker.value) modelIn.value = '';
     }
     populateModels();
     picker.onchange = function () { modelIn.value = picker.value; };

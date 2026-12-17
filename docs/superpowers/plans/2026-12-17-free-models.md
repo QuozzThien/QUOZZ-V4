@@ -30,11 +30,11 @@ Bookmarklet only; keep key storage, manual entry, Auto and V4 intact. Release on
 
 **Interfaces:** `fetchModelCatalog(cfg,signal)` returns `{id,tier}[]`, `fetchModels` retains IDs. `tier` is `free`, `unknown` or `paid`.
 
-- [ ] Test `catalog` with xKiro access tiers, OpenRouter prices and unknown/null entries for all providers: `assert.deepEqual(rows.map(r=>r.tier),['free','unknown','paid'])`. Test `free picker` for automatic key lookup, stale responses, URL changes, filtering, selected ID and no fallback: `assert.equal(chatCalls.length,0)` before selection.
-- [ ] Run `node --test --test-name-pattern='catalog|free picker' tests/*.test.mjs`; expect failures.
-- [ ] Implement catalog normalization, explicit selection and account for existing fixtures that relied on implicit defaults.
-- [ ] Add debounced discovery, cancellation, free-first labels, filter and reload in settings. Document V5.3.1 and update version.
-- [ ] Run `npm run build:v5`, `npm run check`, `npm test`, `git diff --check`; expect zero failures. Commit by path.
+- [x] Test `catalog` with xKiro access tiers, OpenRouter prices and unknown/null entries for all providers: `assert.deepEqual(rows.map(r=>r.tier),['free','unknown','paid'])`. Test `free picker` for automatic key lookup, stale responses, URL changes, filtering, selected ID and no fallback: `assert.equal(chatCalls.length,0)` before selection.
+- [x] Run `node --test --test-name-pattern='catalog|free picker' tests/*.test.mjs`; expect failures.
+- [x] Implement catalog normalization, explicit selection and account for existing fixtures that relied on implicit defaults.
+- [x] Add debounced discovery, cancellation, free-first labels, filter and reload in settings. Document V5.3.1 and update version.
+- [x] Run `npm run build:v5`, `npm run check`, `npm test`, `git diff --check`; expect zero failures. Commit by path.
 
 ## Release
 

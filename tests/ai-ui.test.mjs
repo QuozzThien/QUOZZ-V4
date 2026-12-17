@@ -572,6 +572,28 @@ test('free picker: typing key loads all, free first, filters and sends only the 
   assert.equal(JSON.parse(calls[1].init.body).model,'z');
 });
 
+test('review picker: refreshing free-only results clears an ID that now costs money',async t=>{
+  const calls=[];
+  const {root,key,type,picker,model,w}=await modelPage(t,async (url,init)=>{
+    calls.push(init.method);
+    return jsonResponse({data:[{id:'changed',access_tier:calls.length===1?'free':'paid'}]});
+  });
+  type(key,'fixture');
+  buttonByText(root,'Tải danh sách model').click();
+  await waitFor(()=>picker.options.length===2);
+  const label=[...root.querySelectorAll('label')].find(l=>l.textContent.includes('Chỉ miễn phí'));
+  label.querySelector('input').click();
+  picker.value='changed';
+  picker.dispatchEvent(new w.Event('change'));
+  assert.equal(model.value,'changed');
+  buttonByText(root,'Tải danh sách model').click();
+  await waitFor(()=>picker.options.length===1);
+  assert.equal(model.value,'');
+  buttonByText(root,'Kiểm tra kết nối').click();
+  assert.match(w.__AZA5_AI_UI__.state.status,/chọn model/i);
+  assert.deepEqual(calls,['GET','GET']);
+});
+
 test('free picker: stale key response cannot override new list, editing URL never auto-sends key',async t=>{
   const requests=[];
   const {root,key,base,type,picker,model,w}=await modelPage(t,(url,init)=>new Promise(resolve=>requests.push({init,resolve})));

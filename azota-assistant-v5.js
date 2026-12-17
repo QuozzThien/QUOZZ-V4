@@ -601,10 +601,17 @@
   }
 
   function geminiUrl(baseUrl, model) {
-    var b = String(baseUrl || '').replace(/\/+$/, '');
-    if (/:generateContent$/i.test(b)) return b;
-    if (/\/models\/[^/]+$/i.test(b)) return b + ':generateContent';
-    return b + '/models/' + encodeURIComponent(model) + ':generateContent';
+    // A pasted generateContent URL must not pin chat to the old model.
+    var url = new URL(baseUrl);
+    url.pathname = url.pathname.replace(/\/+$/, '').replace(/\/models(?:\/[^/]+)?$/i, '') + '/models';
+    url.searchParams.delete('pageToken');
+    if (model) {
+      url.searchParams.delete('pageSize');
+      url.pathname += '/' + encodeURIComponent(model.replace(/^models\//, '')) + ':generateContent';
+    } else {
+      url.searchParams.set('pageSize', '100');
+    }
+    return url.href;
   }
 
   function assertUsable(cfg, p, listing) {
@@ -953,7 +960,7 @@
     assertUsable(cfg, p, true);
     var url, headers = {};
     if (p.kind === 'gemini') {
-      url = p.baseUrl.replace(/\/models\/[^/]+:generateContent$/i, '') + '/models?pageSize=100';
+      url = geminiUrl(p.baseUrl);
       if (p.apiKey) headers['x-goog-api-key'] = p.apiKey;
     } else {
       url = p.baseUrl.replace(/\/chat\/completions$/i, '') + '/models';
@@ -4883,10 +4890,7 @@ const autoAI = (() => {
     var modelRequest, modelTimer, catalog = [];
     var tierLabel = { free:'Miễn phí', unknown:'Chưa rõ giá', paid:'Trả phí' };
     var summary = el('div', 'aza-ai-note');
-    var freeOnly = check('Chỉ miễn phí', false, function (checked) {
-      if (checked && !catalog.some(function (m) { return m.id === modelIn.value && m.tier === 'free'; })) modelIn.value = '';
-      populateModels();
-    });
+    var freeOnly = check('Chỉ miễn phí', false, populateModels);
     function populateModels() {
       var free = catalog.filter(function (m) { return m.tier === 'free'; });
       var list = freeOnly._input.checked ? free : catalog;
@@ -4901,6 +4905,7 @@ const autoAI = (() => {
         dl.appendChild(new Option(tierLabel[m.tier], m.id));
       });
       picker.value = list.some(function (m) { return m.id === modelIn.value; }) ? modelIn.value : '';
+      if (freeOnly._input.checked && !picker.value) modelIn.value = '';
     }
     populateModels();
     picker.onchange = function () { modelIn.value = picker.value; };

@@ -218,6 +218,19 @@ test('buildRequest: openrouter headers and custom endpoint variants', () => {
   assert.equal(r3.model, 'llama3');
 });
 
+test('review picker: Gemini model embedded in Base URL cannot override the chosen ID',async()=>{
+  for (const suffix of ['/models/old-paid:generateContent','/models/old-paid','/models/old-paid:generateContent?alt=json']) {
+    const env=freshEnv({fetch:scriptedFetch([
+      jsonResponse({models:[{name:'models/chosen'}]}),geminiResponse('pong')
+    ])});
+    const cfg={provider:'gemini',apiKey:'fixture',baseUrl:'https://example.org/v1beta'+suffix};
+    const [id]=await ai.fetchModels(cfg);
+    await ai.testConnection({...cfg,model:id});
+    assert.equal(new URL(env.fetch.calls[0].url).pathname,'/v1beta/models');
+    assert.equal(new URL(env.fetch.calls[1].url).pathname,'/v1beta/models/chosen:generateContent');
+  }
+});
+
 test('buildRequest: gemini endpoint, header and payload', () => {
   const cfg = I.normalizeConfig({ provider: 'gemini', apiKey: 'AIzaTestMockKey1234567890', model:'gemini-2.0-flash' });
   const req = I.buildRequest(cfg, [
