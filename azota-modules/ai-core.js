@@ -65,11 +65,15 @@
     if (overrides) Object.assign(env, overrides);
     memCache.clear();
     deviceKeyPromise = null;
+    scanState.stats.queries = 0; scanState.stats.cached = 0;
+    try { invalidateScan(); } catch (e) {}
   }
 
   function resetForTests() {
     memCache.clear();
     deviceKeyPromise = null;
+    invalidateScan();
+    scanState.stats.queries = 0; scanState.stats.cached = 0;
     try { if (env.storage) [CONFIG_KEY, DEVICE_KEY, USAGE_KEY, COOLDOWN_KEY, CACHE_KEY].forEach(function (k) { env.storage.removeItem(k); }); } catch (e) {}
     try { if (env.session) [SESSION_KEY, DEVICE_KEY].forEach(function (k) { env.session.removeItem(k); }); } catch (e) {}
   }
@@ -1312,6 +1316,14 @@
     var score = 0;
     (rk || []).forEach(function (r) { if (r.i === ids[0]) score = r.c; });
     var similarity = jaccard(q.q, item.q);
+    // Different numbers mean different arithmetic and likely a different
+    // answer, even when the wording is otherwise identical.
+    var numbers = function (s) { return (String(s).match(/\d+/g) || []).sort().join(','); };
+    var arithmetic = function (s) {
+      return /\d+\s*[+\-*/x×]\s*\d+/.test(s) ? numbers(s) : '';
+    };
+    if (arithmetic(q.q) && arithmetic(item.q) && arithmetic(q.q) !== arithmetic(item.q))
+      return { found:false, reason:'numbers', score:score, similarity:similarity, item:item };
     if (similarity < 0.45 && score < 0.92) return { found: false, reason: 'similarity', score: score, similarity: similarity, item: item };
     item = alignBankItem(q, item);
     if (!item) return { found: false, reason: 'options', score: score, similarity: similarity };
@@ -1698,13 +1710,28 @@
     return findLiveBlocks(doc).map(function (b) { return extractLiveQuestion(b.el, b.no - 1); }).filter(function (q) { return q && q.q; });
   }
 
+  var scanState = { key:'', result:null, stats:{queries:0, cached:0} };
+  var LIVE_WRAPPER = 'app-question-for-student-at-step-page,app-question-for-student-at-full-test';
+  function scanSignature(doc, win) {
+    var path = (doc.location && doc.location.pathname) || (win && win.location && win.location.pathname) || '';
+    var first = doc.querySelector(LIVE_WRAPPER);
+    return [path, currentStep(doc) || '', doc.querySelectorAll(LIVE_WRAPPER).length,
+      first ? (first.textContent || '').length : 0].join('|');
+  }
+  function invalidateScan() { scanState.key = ''; scanState.result = null; }
+  function scanStats() { return { queries:scanState.stats.queries, cached:scanState.stats.cached }; }
   function extractCurrentLive(doc, win) {
+    var key = scanSignature(doc, win);
+    if (scanState.key === key) { scanState.stats.cached++; return scanState.result; }
+    scanState.stats.queries++;
     var live = findLiveBlocks(doc);
-    if (!live.length) return null;
+    if (!live.length) { scanState.key = key; scanState.result = null; return null; }
     var step = currentStep(doc);
     var el = step ? null : nearestBlock(live.map(function (b) { return b.el; }), win);
     var hit = live.find(function (b) { return step ? b.no === step : b.el === el; });
-    return hit ? extractLiveQuestion(hit.el, hit.no - 1) : null;
+    scanState.key = key;
+    scanState.result = hit ? extractLiveQuestion(hit.el, hit.no - 1) : null;
+    return scanState.result;
   }
 
   function findCurrentBlock(doc, win) {
@@ -2020,6 +2047,8 @@
     extractLiveQuestion: extractLiveQuestion,
     findCurrentBlock: findCurrentBlock,
     extractCurrentLive: extractCurrentLive,
+    invalidateScan: invalidateScan,
+    scanStats: scanStats,
     analyzeQuestion: analyzeQuestion,
     analyzeAll: analyzeAll,
     explainBankAnswer: explainBankAnswer,
@@ -2043,6 +2072,8 @@
     },
     _internals: {
       env: env,
+      scanStats: scanStats,
+      invalidateScan: invalidateScan,
       normalizeConfig: normalizeConfig,
       resolveProvider: resolveProvider,
       buildRequest: buildRequest,

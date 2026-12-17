@@ -74,11 +74,15 @@
     if (overrides) Object.assign(env, overrides);
     memCache.clear();
     deviceKeyPromise = null;
+    scanState.stats.queries = 0; scanState.stats.cached = 0;
+    try { invalidateScan(); } catch (e) {}
   }
 
   function resetForTests() {
     memCache.clear();
     deviceKeyPromise = null;
+    invalidateScan();
+    scanState.stats.queries = 0; scanState.stats.cached = 0;
     try { if (env.storage) [CONFIG_KEY, DEVICE_KEY, USAGE_KEY, COOLDOWN_KEY, CACHE_KEY].forEach(function (k) { env.storage.removeItem(k); }); } catch (e) {}
     try { if (env.session) [SESSION_KEY, DEVICE_KEY].forEach(function (k) { env.session.removeItem(k); }); } catch (e) {}
   }
@@ -1321,6 +1325,14 @@
     var score = 0;
     (rk || []).forEach(function (r) { if (r.i === ids[0]) score = r.c; });
     var similarity = jaccard(q.q, item.q);
+    // Different numbers mean different arithmetic and likely a different
+    // answer, even when the wording is otherwise identical.
+    var numbers = function (s) { return (String(s).match(/\d+/g) || []).sort().join(','); };
+    var arithmetic = function (s) {
+      return /\d+\s*[+\-*/x×]\s*\d+/.test(s) ? numbers(s) : '';
+    };
+    if (arithmetic(q.q) && arithmetic(item.q) && arithmetic(q.q) !== arithmetic(item.q))
+      return { found:false, reason:'numbers', score:score, similarity:similarity, item:item };
     if (similarity < 0.45 && score < 0.92) return { found: false, reason: 'similarity', score: score, similarity: similarity, item: item };
     item = alignBankItem(q, item);
     if (!item) return { found: false, reason: 'options', score: score, similarity: similarity };
@@ -1707,13 +1719,28 @@
     return findLiveBlocks(doc).map(function (b) { return extractLiveQuestion(b.el, b.no - 1); }).filter(function (q) { return q && q.q; });
   }
 
+  var scanState = { key:'', result:null, stats:{queries:0, cached:0} };
+  var LIVE_WRAPPER = 'app-question-for-student-at-step-page,app-question-for-student-at-full-test';
+  function scanSignature(doc, win) {
+    var path = (doc.location && doc.location.pathname) || (win && win.location && win.location.pathname) || '';
+    var first = doc.querySelector(LIVE_WRAPPER);
+    return [path, currentStep(doc) || '', doc.querySelectorAll(LIVE_WRAPPER).length,
+      first ? (first.textContent || '').length : 0].join('|');
+  }
+  function invalidateScan() { scanState.key = ''; scanState.result = null; }
+  function scanStats() { return { queries:scanState.stats.queries, cached:scanState.stats.cached }; }
   function extractCurrentLive(doc, win) {
+    var key = scanSignature(doc, win);
+    if (scanState.key === key) { scanState.stats.cached++; return scanState.result; }
+    scanState.stats.queries++;
     var live = findLiveBlocks(doc);
-    if (!live.length) return null;
+    if (!live.length) { scanState.key = key; scanState.result = null; return null; }
     var step = currentStep(doc);
     var el = step ? null : nearestBlock(live.map(function (b) { return b.el; }), win);
     var hit = live.find(function (b) { return step ? b.no === step : b.el === el; });
-    return hit ? extractLiveQuestion(hit.el, hit.no - 1) : null;
+    scanState.key = key;
+    scanState.result = hit ? extractLiveQuestion(hit.el, hit.no - 1) : null;
+    return scanState.result;
   }
 
   function findCurrentBlock(doc, win) {
@@ -2029,6 +2056,8 @@
     extractLiveQuestion: extractLiveQuestion,
     findCurrentBlock: findCurrentBlock,
     extractCurrentLive: extractCurrentLive,
+    invalidateScan: invalidateScan,
+    scanStats: scanStats,
     analyzeQuestion: analyzeQuestion,
     analyzeAll: analyzeAll,
     explainBankAnswer: explainBankAnswer,
@@ -2052,6 +2081,8 @@
     },
     _internals: {
       env: env,
+      scanStats: scanStats,
+      invalidateScan: invalidateScan,
       normalizeConfig: normalizeConfig,
       resolveProvider: resolveProvider,
       buildRequest: buildRequest,
@@ -4258,7 +4289,7 @@ const autoAI = (() => {
   var followed = '', followTimer, toastTimer, autoRequest;
   function bridge() { return window.__AZA4__ && window.__AZA4__.autoAI; }
   function selecting() { return !!(bridge() && bridge().enabled()); }
-  function following() { return state.cfg && state.cfg.autoNext && !selecting(); }
+  function following() { return state.cfg && state.cfg.autoNext && !bridge()?.running(); }
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -4499,7 +4530,7 @@ const autoAI = (() => {
     // Let Angular finish swapping the content and avoid requests while scrolling.
     followTimer = setTimeout(function () {
       if (following() && !state.busy && followed === key) analyzeCurrent(key);
-    }, 65);
+    }, 20);
   }
 
   function resultCard(r, q) {
@@ -5152,7 +5183,7 @@ const autoAI = (() => {
   function renderAll() {
     if (!state.cfg) return;
     if (bridge() && AI.isReviewPage(location, document)) bridge().reconcile(questionsNow());
-    followQuestion(currentLive(), !selecting());
+    followQuestion(currentLive(), !bridge()?.running());
     switchTab(state.tab);
     updateFooter();
   }
@@ -5271,6 +5302,7 @@ const autoAI = (() => {
 
     var refreshTimer, scrollTimer;
     window.addEventListener('aza-auto-finished', function () {
+      AI.invalidateScan();
       if (state.open) renderReviewBody();
     });
     window.addEventListener('aza-auto-wrong', function () {
@@ -5283,11 +5315,12 @@ const autoAI = (() => {
       cancelAnalysis();
       followQuestion(null, true);
       if (state.cfg) {
-        followQuestion(currentLive(), !selecting());
+        followQuestion(currentLive(), !bridge()?.running());
         if (state.open) renderReviewBody();
       }
     });
     function refresh() {
+      AI.invalidateScan();
       if (bridge()?.running()) return;
       var live = currentLive();
       if (bridge() && (live || AI.isReviewPage(location, document))) {
@@ -5307,7 +5340,7 @@ const autoAI = (() => {
       if (!following() || !AI.isLivePage(location, document)) return;
       if (e.target.closest && e.target.closest('.aza-ui')) return;
       clearTimeout(scrollTimer);
-      scrollTimer = setTimeout(refresh, 55);
+      scrollTimer = setTimeout(refresh, 20);
     }, { capture: true, passive: true });
     new MutationObserver(function (records) {
       if (refreshTimer || !state.cfg) return;
@@ -5321,7 +5354,7 @@ const autoAI = (() => {
       refreshTimer = setTimeout(function () {
         refreshTimer = null;
         refresh();
-      }, 35);
+      }, 20);
     }).observe(document.body, { childList: true, characterData: true, subtree: true,
       attributes: true, attributeFilter: ['hidden', 'aria-busy', 'aria-hidden', 'src', 'data-sticky-question-id'] });
 

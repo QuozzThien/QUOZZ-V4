@@ -1065,6 +1065,37 @@ function bankApi(items, score = 0.96) {
   };
 }
 
+test('strict bank: a similar but different stem falls back to AI', async () => {
+  const env = domEnv();
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"B"}')]);
+  const q = ai.extractQuestions(liveDom(LIVE_HTML).window.document)[0];
+  const api = bankApi([{ type:'mc', q:'Tính giá trị của biểu thức 2 + 3 bằng bao nhiêu?', opts:['3','4'], a:[0] }], 0.95);
+  const r = await ai.analyzeQuestion(q, {provider:'groq',apiKey:'k',model:'m',maxRetries:0},{azaApi:api});
+  assert.equal(r.source, 'ai');
+  assert.equal(env.fetch.calls.length, 1);
+});
+
+test('strict bank: a near-exact stem still uses the bank', async () => {
+  const q = ai.extractQuestions(liveDom(LIVE_HTML).window.document)[0];
+  const api = bankApi([{ type:'mc', q:q.q, opts:['3','4'], a:[1] }], 0.99);
+  assert.equal((await ai.analyzeQuestion(q, {provider:'groq',apiKey:'k',model:'m',maxRetries:0},{azaApi:api})).source, 'bank');
+});
+
+test('scan cache: repeated extraction reuses the result until the DOM changes', async () => {
+  const dom = liveDom(LIVE_HTML);
+  freshEnv({document:dom.window.document, location:dom.window.location, window:dom.window});
+  const a = ai.extractCurrentLive(dom.window.document, dom.window);
+  const b = ai.extractCurrentLive(dom.window.document, dom.window);
+  assert.equal(a, b);
+  assert.equal(I.scanStats().cached, 1);
+  assert.equal(I.scanStats().queries, 1);
+  dom.window.document.querySelector('app-question-content-box').textContent = 'Câu 1: Tính 9 nhân 9?';
+  ai.invalidateScan();
+  const c = ai.extractCurrentLive(dom.window.document, dom.window);
+  assert.notEqual(c, a);
+  assert.equal(I.scanStats().queries, 2);
+});
+
 test('analyzeQuestion: bank-first returns bank answer without calling AI', async () => {
   const env = domEnv();
   env.fetch = scriptedFetch([openAIResponse('{"answer":"B"}')]);

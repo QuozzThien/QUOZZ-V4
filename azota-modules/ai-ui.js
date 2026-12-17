@@ -35,7 +35,7 @@
   var followed = '', followTimer, toastTimer, autoRequest;
   function bridge() { return window.__AZA4__ && window.__AZA4__.autoAI; }
   function selecting() { return !!(bridge() && bridge().enabled()); }
-  function following() { return state.cfg && state.cfg.autoNext && !selecting(); }
+  function following() { return state.cfg && state.cfg.autoNext && !bridge()?.running(); }
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -276,7 +276,7 @@
     // Let Angular finish swapping the content and avoid requests while scrolling.
     followTimer = setTimeout(function () {
       if (following() && !state.busy && followed === key) analyzeCurrent(key);
-    }, 65);
+    }, 20);
   }
 
   function resultCard(r, q) {
@@ -929,7 +929,7 @@
   function renderAll() {
     if (!state.cfg) return;
     if (bridge() && AI.isReviewPage(location, document)) bridge().reconcile(questionsNow());
-    followQuestion(currentLive(), !selecting());
+    followQuestion(currentLive(), !bridge()?.running());
     switchTab(state.tab);
     updateFooter();
   }
@@ -1048,6 +1048,7 @@
 
     var refreshTimer, scrollTimer;
     window.addEventListener('aza-auto-finished', function () {
+      AI.invalidateScan();
       if (state.open) renderReviewBody();
     });
     window.addEventListener('aza-auto-wrong', function () {
@@ -1060,11 +1061,12 @@
       cancelAnalysis();
       followQuestion(null, true);
       if (state.cfg) {
-        followQuestion(currentLive(), !selecting());
+        followQuestion(currentLive(), !bridge()?.running());
         if (state.open) renderReviewBody();
       }
     });
     function refresh() {
+      AI.invalidateScan();
       if (bridge()?.running()) return;
       var live = currentLive();
       if (bridge() && (live || AI.isReviewPage(location, document))) {
@@ -1084,7 +1086,7 @@
       if (!following() || !AI.isLivePage(location, document)) return;
       if (e.target.closest && e.target.closest('.aza-ui')) return;
       clearTimeout(scrollTimer);
-      scrollTimer = setTimeout(refresh, 55);
+      scrollTimer = setTimeout(refresh, 20);
     }, { capture: true, passive: true });
     new MutationObserver(function (records) {
       if (refreshTimer || !state.cfg) return;
@@ -1098,7 +1100,7 @@
       refreshTimer = setTimeout(function () {
         refreshTimer = null;
         refresh();
-      }, 35);
+      }, 20);
     }).observe(document.body, { childList: true, characterData: true, subtree: true,
       attributes: true, attributeFilter: ['hidden', 'aria-busy', 'aria-hidden', 'src', 'data-sticky-question-id'] });
 

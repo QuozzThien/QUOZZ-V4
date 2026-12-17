@@ -477,6 +477,26 @@ test('auto next: fast scrolling to a new question triggers one lookup, not one p
   } finally { w.close(); }
 });
 
+test('auto lookup: resumes after STOP while the AI toggle stays on', async t => {
+  const p = await autoPage(t);
+  p.mode.click();
+  p.doc.querySelector('app-question-content-box').textContent = 'Câu 2: Tính 5 nhân 5?';
+  p.doc.querySelector('main button').textContent = 'Câu 2/8';
+  p.w.dispatchEvent(new p.w.Event('aza-auto-finished'));
+  await waitFor(() => p.calls.length >= 1 && !p.doc.querySelector('.aza-ai-toast').hidden, 2200, 'background lookup after STOP');
+  assert.match(p.doc.querySelector('.aza-ai-toast').textContent, /Câu 2/);
+});
+
+test('auto lookup: does not duplicate requests while Auto is running', async t => {
+  const p = await autoPage(t, {bank:[{type:'mc',q:autoStem,opts:['3','4'],a:[1]}]});
+  p.start();
+  await waitFor(() => p.actions.includes('Kiểm tra'), 2500);
+  const before = p.calls.length;
+  p.doc.querySelector('app-question-content-box').textContent = 'Câu 3: Tính 6 nhân 6?';
+  await sleep(350);
+  assert.equal(p.calls.length, before);
+});
+
 const autoStem = 'Tính giá trị của biểu thức 2 + 2 bằng bao nhiêu?';
 const autoMC = `<app-question-content-box>Câu 1: ${autoStem}</app-question-content-box>
   <div class="item-answer"><button>B</button><span>4</span></div>
