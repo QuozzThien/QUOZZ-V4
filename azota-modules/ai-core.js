@@ -13,7 +13,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.3.1';
+  var VERSION = '5.3.2';
   var PROMPT_VERSION = 'v5-3';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';

@@ -487,6 +487,25 @@ test('auto next: fast scrolling to a new question triggers one lookup, not one p
   } finally { w.close(); }
 });
 
+test('shutdown: a single button and Esc close both menus without reloading', async t => {
+  const p = await autoPage(t);
+  const ui = p.w.__AZA5_AI_UI__;
+  ui.open();
+  const v4 = p.doc.querySelector('.aza-ui:not(.aza-ai-ui)');
+  v4?.classList.add('open');
+  const url = p.w.location.href;
+  const stop = buttonByText(p.doc, 'Tắt tool');
+  assert.ok(stop, 'shutdown button');
+  stop.click();
+  assert.equal(ui.state.open, false);
+  assert.equal(v4?.classList.contains('open'), false);
+  assert.equal(p.doc.querySelector('.aza-ai-toast').hidden, true);
+  assert.equal(p.w.location.href, url);
+  v4?.classList.add('open');
+  p.w.dispatchEvent(new p.w.KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+  assert.equal(v4?.classList.contains('open'), false);
+});
+
 test('unbranded: no display module, brand headers or admin links', async t => {
   const dom = makeDom({url:'https://azota.vn/test/take/abc',html:'<main></main>'});
   const w = dom.window;

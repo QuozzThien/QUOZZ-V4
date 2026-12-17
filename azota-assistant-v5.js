@@ -22,7 +22,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.3.1';
+  var VERSION = '5.3.2';
   var PROMPT_VERSION = 'v5-3';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -5192,6 +5192,21 @@ const autoAI = (() => {
 
   function toggle() { setOpen(!state.open); }
 
+  function shutdown() {
+    cancelAnalysis();
+    clearTimeout(followTimer);
+    clearTimeout(toastTimer);
+    hideToast();
+    setOpen(false);
+    if (bridge()?.running()) bridge().stop();
+    var v4 = document.querySelector('.aza-ui:not(.aza-ai-ui)');
+    if (v4) v4.classList.remove('open');
+    var splash = document.querySelector('.aza-splash');
+    if (splash) splash.remove();
+    followed = '';
+    window.dispatchEvent(new Event('aza-tool-shutdown'));
+  }
+
   function buildShell() {
     var style = document.createElement('style');
     style.id = 'aza-ai-style';
@@ -5230,6 +5245,10 @@ const autoAI = (() => {
     els.dot = el('span', 'aza-ai-dot');
     head.appendChild(els.dot);
     head.appendChild(el('div', 'aza-ai-title', 'AZOTA//AI V5'));
+    var stopTool = el('button', 'aza-ai-stop', 'Tắt tool');
+    stopTool.type = 'button'; stopTool.title = 'Đóng bảng AI và menu V4, không tải lại trang';
+    stopTool.onclick = shutdown;
+    head.appendChild(stopTool);
     var x = el('button', 'aza-ai-x', '✕');
     x.type = 'button'; x.onclick = function () { setOpen(false); };
     head.appendChild(x);
@@ -5324,6 +5343,9 @@ const autoAI = (() => {
       }
       followQuestion(live);
     }
+    window.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !e.defaultPrevented) shutdown();
+    });
     window.addEventListener('scroll', function (e) {
       if (!following() || !AI.isLivePage(location, document)) return;
       if (e.target.closest && e.target.closest('.aza-ui')) return;
@@ -5351,6 +5373,7 @@ const autoAI = (() => {
       toggle: toggle,
       open: function () { setOpen(true); },
       close: function () { setOpen(false); },
+      shutdown: shutdown,
       state: state
     };
   }
