@@ -743,6 +743,19 @@ test('OpenRouter recovery consumes quota and never retries past it', async () =>
   assert.equal(calls.length,1);
 });
 
+test('review: reasoning envelopes are never treated as the final answer', async () => {
+  const {q,calls} = routerScenario(openAIResponse('<analysis>{"answer":"A"}</analysis>'),
+    openAIResponse('<reasoning>{"answer":"A"}</reasoning>\nB'));
+  const result = await ai.analyzeQuestion(q,routerCfg,{fast:true});
+  assert.equal(result.answerText,'B. 4');
+  assert.equal(calls.length,2);
+});
+
+test('review: xKiro browser network failure explains the Base URL requirement', async () => {
+  freshEnv({fetch:scriptedFetch([new TypeError('Failed to fetch')])});
+  await assert.rejects(ai.fetchModels({...CFG,provider:'xkiro'}), /CORS.*Base URL/);
+});
+
 test('fast lookup: progress selects only the active block for extraction', () => {
   const {document: doc} = liveDom('<button>Câu 2/3</button>' + LIVE_HTML).window;
   doc.querySelector('.item-answer').cloneNode = () => assert.fail('extracted offscreen option');

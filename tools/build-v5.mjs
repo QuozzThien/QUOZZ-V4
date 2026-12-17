@@ -58,7 +58,9 @@ before('      const nb = nextBtn();', '      if (autoAI.running() && !autoAI.can
 before('    if (!sb) return false;', '    if (autoAI.running() && !autoAI.canSubmit(sb)) return false;\n');
 before('    if (cf) { logAuto(', '    if (autoAI.running() && !autoAI.valid()) return true;\n');
 before('        const rk = rank(S.text);', `        if (autoAI.running()) {
-          if (!await autoAI.resolveBlock(bl)) { failed.push(no + ' · ' + autoAI.failure()); break; }
+          const outcome = await autoAI.resolveBlock(bl);
+          if (outcome === 'occupied') continue;
+          if (!outcome) { failed.push(no + ' · ' + autoAI.failure()); break; }
           done++;
           await sleep(sp(SPD.next) / 2);
           continue;

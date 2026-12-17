@@ -716,7 +716,7 @@
     if (Array.isArray(out)) out = out.filter(function (p) { return p && (!p.type || p.type === 'text' || p.type === 'output_text'); })
       .map(function (p) { return p.text || ''; }).join('');
     // A token-limited reasoning model can return analysis but no final content.
-    out = typeof out === 'string' ? out.replace(/<think\b[^>]*>[\s\S]*?(?:<\/think>|$)/gi, '').trim() : '';
+    out = typeof out === 'string' ? out.replace(/<(think|thinking|analysis|reasoning)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '').trim() : '';
     return {
       text: out || '',
       finishReason: (choice && choice.finish_reason) || '',
@@ -764,6 +764,9 @@
     return fetchImpl()(url, Object.assign({}, init, { signal: ctrl.signal })).catch(function (e) {
       if (signal && signal.aborted) throw abortedError();
       if (timedOut) throw new AIError('Hết thời gian chờ (' + Math.round((timeoutMs || 45000) / 1000) + 's). Kiểm tra mạng hoặc tăng timeout.', { code: 'TIMEOUT', retryable: true, cause: e });
+      if (url.startsWith(PROVIDERS.xkiro.baseUrl + '/')) {
+        throw new AIError('Không kết nối được xKiro. Máy chủ có thể chặn CORS từ Azota. Kiểm tra mạng hoặc nhập Base URL riêng hỗ trợ CORS.', { code: 'NETWORK', cause: e });
+      }
       throw new AIError('Lỗi mạng: ' + redact(e && e.message || 'không kết nối được', ''), { code: 'NETWORK', retryable: true, cause: e });
     }).finally(function () {
       clearTimeout(timer);

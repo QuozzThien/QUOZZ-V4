@@ -109,6 +109,8 @@ const autoAI = (() => {
       return block && AI.extractLiveQuestion(block.el, block.no - 1);
     };
     const q = read();
+    if (q && (selected(q.el) || (q.type === 'sa' && [...q.el.querySelectorAll(answerInputs)]
+      .some(input => ('value' in input ? input.value : input.textContent).trim())))) return 'occupied';
     return q?.q ? resolve(q, read) : fail('Không đọc được câu ' + bl.no);
   }
 
@@ -143,6 +145,7 @@ const autoAI = (() => {
     const button = findBtn(CHECK_RE);
     if (!sameStep(prog) || !button || button.disabled) return fail('Không thấy nút Kiểm tra.');
     const expected = prog.cur === prog.total ? SUBMIT_RE : NEXT_RE;
+    const gradingControls = button.parentElement;
     const previousAction = findBtn(expected);
     button.click();
     const result = await waitFor(() => {
@@ -156,7 +159,10 @@ const autoAI = (() => {
       if (findBtn(CHECK_RE) || !q) return null;
       if (q.id !== session.previous.id || AI.questionSignature(q) !== session.previous.signature) return 'changed';
       const next = nextBtn();
-      if (next && next !== previousAction && !next.disabled && expected.test(btnText(next))) {
+      // A header submit button may be recreated during grading. Only follow
+      // the Check button itself or its replacement in the same control group.
+      const transitioned = next === button || (!previousAction && next?.parentElement === gradingControls);
+      if (transitioned && next && !next.disabled && expected.test(btnText(next))) {
         session.action = next;
         return 'ok';
       }
@@ -255,6 +261,7 @@ const autoAI = (() => {
   }
 
   const selection = '.selected-answer,[aria-pressed="true"],[aria-checked="true"],[aria-selected="true"],input:checked';
+  const answerInputs = 'input:not([type]),input[type="text"],input[type="number"],textarea,[contenteditable="true"]';
   const selected = el => el.matches(selection) || !!el.querySelector(selection);
   function usable(el) {
     if (!el || !el.isConnected || el.closest('[hidden],[inert],[disabled],[aria-disabled="true"],[aria-hidden="true"],.aza-ui')) return false;
@@ -271,7 +278,7 @@ const autoAI = (() => {
     if (!a || q.incompleteTF || r.warning || (r.source === 'ai' && q.images.length > r.images)) return null;
     const parsed = r.source === 'ai' && AI.finalAnswer(r.raw, q);
     if (q.type === 'sa') {
-      const inputs = q.el.querySelectorAll('input:not([type]),input[type="text"],input[type="number"],textarea,[contenteditable="true"]');
+      const inputs = q.el.querySelectorAll(answerInputs);
       const input = inputs[0];
       const value = Array.isArray(a) && a.length === 1 ? a[0] : a;
       if (inputs.length !== 1 || !text(value) || (!inspecting && (input.readOnly || !usable(input)))) return null;

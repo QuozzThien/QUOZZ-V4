@@ -725,7 +725,7 @@
     if (Array.isArray(out)) out = out.filter(function (p) { return p && (!p.type || p.type === 'text' || p.type === 'output_text'); })
       .map(function (p) { return p.text || ''; }).join('');
     // A token-limited reasoning model can return analysis but no final content.
-    out = typeof out === 'string' ? out.replace(/<think\b[^>]*>[\s\S]*?(?:<\/think>|$)/gi, '').trim() : '';
+    out = typeof out === 'string' ? out.replace(/<(think|thinking|analysis|reasoning)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '').trim() : '';
     return {
       text: out || '',
       finishReason: (choice && choice.finish_reason) || '',
@@ -773,6 +773,9 @@
     return fetchImpl()(url, Object.assign({}, init, { signal: ctrl.signal })).catch(function (e) {
       if (signal && signal.aborted) throw abortedError();
       if (timedOut) throw new AIError('Hết thời gian chờ (' + Math.round((timeoutMs || 45000) / 1000) + 's). Kiểm tra mạng hoặc tăng timeout.', { code: 'TIMEOUT', retryable: true, cause: e });
+      if (url.startsWith(PROVIDERS.xkiro.baseUrl + '/')) {
+        throw new AIError('Không kết nối được xKiro. Máy chủ có thể chặn CORS từ Azota. Kiểm tra mạng hoặc nhập Base URL riêng hỗ trợ CORS.', { code: 'NETWORK', cause: e });
+      }
       throw new AIError('Lỗi mạng: ' + redact(e && e.message || 'không kết nối được', ''), { code: 'NETWORK', retryable: true, cause: e });
     }).finally(function () {
       clearTimeout(timer);
@@ -3083,7 +3086,9 @@
         NM.clear(); CMM.clear();
         const S = blockNodes(bl.el);
 /* V5 hook */        if (autoAI.running()) {
-          if (!await autoAI.resolveBlock(bl)) { failed.push(no + ' · ' + autoAI.failure()); break; }
+          const outcome = await autoAI.resolveBlock(bl);
+          if (outcome === 'occupied') continue;
+          if (!outcome) { failed.push(no + ' · ' + autoAI.failure()); break; }
           done++;
           await sleep(sp(SPD.next) / 2);
           continue;
@@ -3860,6 +3865,8 @@ const autoAI = (() => {
       return block && AI.extractLiveQuestion(block.el, block.no - 1);
     };
     const q = read();
+    if (q && (selected(q.el) || (q.type === 'sa' && [...q.el.querySelectorAll(answerInputs)]
+      .some(input => ('value' in input ? input.value : input.textContent).trim())))) return 'occupied';
     return q?.q ? resolve(q, read) : fail('Không đọc được câu ' + bl.no);
   }
 
@@ -3894,6 +3901,7 @@ const autoAI = (() => {
     const button = findBtn(CHECK_RE);
     if (!sameStep(prog) || !button || button.disabled) return fail('Không thấy nút Kiểm tra.');
     const expected = prog.cur === prog.total ? SUBMIT_RE : NEXT_RE;
+    const gradingControls = button.parentElement;
     const previousAction = findBtn(expected);
     button.click();
     const result = await waitFor(() => {
@@ -3907,7 +3915,10 @@ const autoAI = (() => {
       if (findBtn(CHECK_RE) || !q) return null;
       if (q.id !== session.previous.id || AI.questionSignature(q) !== session.previous.signature) return 'changed';
       const next = nextBtn();
-      if (next && next !== previousAction && !next.disabled && expected.test(btnText(next))) {
+      // A header submit button may be recreated during grading. Only follow
+      // the Check button itself or its replacement in the same control group.
+      const transitioned = next === button || (!previousAction && next?.parentElement === gradingControls);
+      if (transitioned && next && !next.disabled && expected.test(btnText(next))) {
         session.action = next;
         return 'ok';
       }
@@ -4006,6 +4017,7 @@ const autoAI = (() => {
   }
 
   const selection = '.selected-answer,[aria-pressed="true"],[aria-checked="true"],[aria-selected="true"],input:checked';
+  const answerInputs = 'input:not([type]),input[type="text"],input[type="number"],textarea,[contenteditable="true"]';
   const selected = el => el.matches(selection) || !!el.querySelector(selection);
   function usable(el) {
     if (!el || !el.isConnected || el.closest('[hidden],[inert],[disabled],[aria-disabled="true"],[aria-hidden="true"],.aza-ui')) return false;
@@ -4022,7 +4034,7 @@ const autoAI = (() => {
     if (!a || q.incompleteTF || r.warning || (r.source === 'ai' && q.images.length > r.images)) return null;
     const parsed = r.source === 'ai' && AI.finalAnswer(r.raw, q);
     if (q.type === 'sa') {
-      const inputs = q.el.querySelectorAll('input:not([type]),input[type="text"],input[type="number"],textarea,[contenteditable="true"]');
+      const inputs = q.el.querySelectorAll(answerInputs);
       const input = inputs[0];
       const value = Array.isArray(a) && a.length === 1 ? a[0] : a;
       if (inputs.length !== 1 || !text(value) || (!inspecting && (input.readOnly || !usable(input)))) return null;

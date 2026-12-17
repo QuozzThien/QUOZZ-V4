@@ -617,6 +617,41 @@ test('unified Auto: a pre-existing submit button is not a successful final grade
   assert.deepEqual(p.actions,['B','Kiểm tra']);
 });
 
+test('review: a recreated header submit is not confirmation by the grading controls', async t => {
+  const p = await autoPage(t);
+  p.doc.querySelector('main button').textContent = 'Câu 1/1';
+  const check = p.doc.querySelector('main .btn-primary');
+  const header = p.doc.createElement('header');
+  header.innerHTML = '<button class="btn-primary">Nộp bài</button>';
+  const size = () => ({height:40,width:140,top:50,bottom:90});
+  header.firstChild.getBoundingClientRect = size;
+  p.doc.querySelector('main').appendChild(header);
+  check.onclick = () => {
+    check.remove();
+    header.innerHTML = '<button class="btn-primary">Nộp bài</button>';
+    header.firstChild.getBoundingClientRect = size;
+  };
+  p.start();
+  await waitFor(() => p.actions.includes('Kiểm tra'));
+  await sleep(180);
+  assert.deepEqual(p.actions,['B','Kiểm tra']);
+});
+
+test('review: resume scrolling skips answered choices and filled inputs before spending quota', async t => {
+  const html = [autoMC.replace('<button>B','<button class="selected-answer">B'),
+    '<app-question-content-box>Nhập đáp án phép nhân</app-question-content-box><input value="draft">',
+    autoMC.replace('Câu 1:', 'Câu 3:').replace(autoStem,'Bốn trừ không bằng bao nhiêu?')]
+    .map((body,i)=>`<app-question-for-student-at-full-test><div class="question-head">Câu ${i+1}</div>${body}</app-question-for-student-at-full-test>`).join('');
+  const p = await autoPage(t,{scroll:true,html});
+  p.start();
+  await waitFor(()=>p.calls.length,2500);
+  assert.match(p.calls[0].body,/Bốn trừ không/);
+  await waitFor(()=>p.bank().length===1);
+  assert.deepEqual(p.actions,['B']);
+  assert.equal(p.calls.length,1);
+  assert.equal(p.doc.querySelector('main input').value,'draft');
+});
+
 test('unified Auto: scroll processes each block exactly once and leaves submit untouched', async t => {
   const html = [autoStem,'Hãy tính giá trị hai nhân hai'].map((stem,i) =>
     `<app-question-for-student-at-full-test><div class="question-head">Câu ${i+1}</div>${autoMC.replace(autoStem,stem).replace('Câu 1:', '')}</app-question-for-student-at-full-test>`

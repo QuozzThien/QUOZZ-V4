@@ -99,6 +99,8 @@ Tab **Cache**: xem số mục và dung lượng cache, **Xoá cache**, **Đặt 
 | `openai` | `https://api.openai.com/v1` | `gpt-4o-mini` | 0 (không giới hạn nội bộ) | https://platform.openai.com/api-keys |
 | `custom` | (tự nhập) | (tự nhập) | 0 (không giới hạn nội bộ) | — |
 
+**xKiro trên bookmarklet:** khi kiểm tra, `api.xkiro.com` trả 404 cho yêu cầu CORS `OPTIONS` từ `https://azota.vn` ở cả `/v1/models` và `/v1/chat/completions`. Trình duyệt chặn kết nối trực tiếp dù gọi bằng curl được. Trong **Cấu hình → xKiro → Base URL**, nhập endpoint HTTPS của bạn tương thích OpenAI có hỗ trợ CORS cho Azota (thường kết thúc bằng `/v1`). Sau đó nhập key, tải danh sách, chọn model và kiểm tra kết nối.
+
 - Hạn mức trong bảng chỉ là **tham khảo**, có thể thay đổi theo provider/tài khoản/thời điểm. Module đếm request và token theo ngày trên chính thiết bị này, chặn trước khi gọi khi vượt hạn mức, và tự tạm nghỉ (cooldown) khi gặp HTTP 429 (`Retry-After` hoặc tối thiểu 60 giây).
 - Ô hạn mức đặt `0` = không giới hạn phía module (vẫn còn giới hạn thật của provider).
 - Endpoint tự nhập phải là **HTTPS** (cho phép `http://localhost` / `http://127.0.0.1` khi thử nghiệm) và phải cho phép CORS từ trình duyệt.
