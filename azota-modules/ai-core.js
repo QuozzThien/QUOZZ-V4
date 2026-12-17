@@ -665,10 +665,6 @@
     }
     var h = { 'Content-Type': 'application/json' };
     if (p.apiKey) h.Authorization = 'Bearer ' + p.apiKey;
-    if (p.id === 'openrouter') {
-      h['HTTP-Referer'] = 'https://github.com/QuozzThien/QUOZZ-V4';
-      h['X-Title'] = 'Azota Assistant V5';
-    }
     var payload = {
       model: model,
       messages: messages.map(function (m, i) {

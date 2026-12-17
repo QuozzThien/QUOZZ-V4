@@ -8,6 +8,15 @@ import { jsonResponse, openAIResponse } from './helpers.mjs';
 const BUNDLE = readFileSync(new URL('../azota-assistant-v5.js', import.meta.url), 'utf8');
 const V4 = readFileSync(new URL('../legacy-v3/v3-new.js', import.meta.url), 'utf8').replace(/^\uFEFF/, '');
 const V4_SHA256 = '9fc9c16bbd6f5b75d69a7362264bbd327288c5c4fec186bb942f504d5477dcd2';
+const BRANDED_DISPLAY = `  // PUBLIC DISPLAY MODULE
+  if (!window.__AZA_PUBLIC_DISPLAY__) {
+    const displayScript = document.createElement('script');
+    displayScript.src = 'https://cdn.jsdelivr.net/gh/QuozzThien/toolbuffban@main/azota-modules/display.js';
+    displayScript.onerror = () => console.warn('[AZA] Display load failed');
+    document.head.appendChild(displayScript);
+  }
+
+`;
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -74,7 +83,8 @@ test('bundle: removing Auto AI hooks restores exact V4, bookmarklet targets the 
   const v4Hash = createHash('sha256').update(V4.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
   assert.equal(v4Hash, V4_SHA256, 'legacy-v3/v3-new.js must stay untouched');
   const stripped = BUNDLE.replace(/\r\n/g, '\n').replace(/\/\* V5 hook \*\/[\s\S]*?\/\* end hook \*\//g, '');
-  assert.ok(stripped.includes(V4.replace(/\r\n/g, '\n')), 'no edits beyond the V5 hooks');
+  const v4Unbranded = V4.replace(/\r\n/g, '\n').replace(BRANDED_DISPLAY, '');
+  assert.ok(stripped.includes(v4Unbranded), 'no edits beyond the V5 hooks and brand strip');
   assert.ok(BUNDLE.indexOf('AI CORE') < BUNDLE.indexOf('V4 CORE'));
   assert.ok(BUNDLE.indexOf('V4 CORE') < BUNDLE.indexOf('AI UI'));
   const bm = readFileSync(new URL('../bookmarklet-v5.txt', import.meta.url), 'utf8').trim();
@@ -475,6 +485,19 @@ test('auto next: fast scrolling to a new question triggers one lookup, not one p
     assert.equal(prompts.length, 1);
     assert.match(w.document.querySelector('.aza-ai-toast').textContent, /Câu 2.*AI.*2/s);
   } finally { w.close(); }
+});
+
+test('unbranded: no display module, brand headers or admin links', async t => {
+  const dom = makeDom({url:'https://azota.vn/test/take/abc',html:'<main></main>'});
+  const w = dom.window;
+  t.after(() => w.close());
+  runBundle(dom);
+  assert.equal([...w.document.querySelectorAll('script[src]')].some(s => /toolbuffban/.test(s.src)), false);
+  for (const token of ['toolbuffban','HTTP-Referer','X-Title','QUOZZ CONTROL','admin.html','demo.html']) {
+    assert.equal(BUNDLE.includes(token), false, token);
+  }
+  const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.equal(/admin\.html|demo\.html/.test(index), false);
 });
 
 test('auto lookup: resumes after STOP while the AI toggle stays on', async t => {

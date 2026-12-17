@@ -203,8 +203,8 @@ test('buildRequest: openrouter headers and custom endpoint variants', () => {
   const r1 = I.buildRequest(or, [{ role: 'user', content: 'hi' }], {});
   assert.equal(r1.url, 'https://openrouter.ai/api/v1/chat/completions');
   assert.equal(r1.model, 'openrouter/free');
-  assert.equal(r1.init.headers['HTTP-Referer'], 'https://github.com/QuozzThien/QUOZZ-V4');
-  assert.equal(r1.init.headers['X-Title'], 'Azota Assistant V5');
+  assert.equal(r1.init.headers['HTTP-Referer'], undefined);
+  assert.equal(r1.init.headers['X-Title'], undefined);
   assert.equal(r1.init.headers.Authorization, 'Bearer sk-or-test-123456');
 
   const custom = I.normalizeConfig({ provider: 'custom', baseUrl: 'https://my-llm.example/v1/chat/completions', model: 'my-model' });
