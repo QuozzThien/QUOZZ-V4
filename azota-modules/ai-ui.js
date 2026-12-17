@@ -491,7 +491,8 @@
       state.busy = false;
       upsertResult(r);
       if (autoKey) showToast(q, r);
-      setStatus('Xong câu ' + (q.index + 1) + ' · nguồn: ' + (r.source === 'bank' ? 'ngân hàng' : 'AI') + (r.cached ? ' (cache)' : ''));
+      if (!r.answerText || (r.source === 'ai' && r.warning)) setStatus(r.warning || 'Chưa có đáp án.', true);
+      else setStatus('Xong câu ' + (q.index + 1) + ' · nguồn: ' + (r.source === 'bank' ? 'ngân hàng' : 'AI') + (r.cached ? ' (cache)' : ''));
       setProgress('');
       if (state.open) renderReviewBody();
       updateFooter();

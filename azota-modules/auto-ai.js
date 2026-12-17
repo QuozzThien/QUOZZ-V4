@@ -121,7 +121,7 @@ const autoAI = (() => {
   function targets(q, r, inspecting = false) {
     const a = r.answer;
     if (!a || q.incompleteTF || r.warning || (r.source === 'ai' && q.images.length > r.images)) return null;
-    const parsed = r.source === 'ai' && AI.parseAIJSON(r.raw);
+    const parsed = r.source === 'ai' && AI.finalAnswer(r.raw, q);
     if (q.type === 'sa') {
       const inputs = q.el.querySelectorAll('input:not([type]),input[type="text"],input[type="number"],textarea,[contenteditable="true"]');
       const input = inputs[0];

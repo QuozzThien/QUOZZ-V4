@@ -197,7 +197,7 @@ test('parseProviderResponse: openai + gemini + provider error', () => {
   assert.equal(o.usage.totalTokens, 12);
 
   const o2 = I.parseProviderResponse('openai', { choices: [{ message: { content: '', reasoning: 'think' } }] }, 'fb');
-  assert.equal(o2.text, 'think');
+  assert.equal(o2.text, '', 'internal reasoning is not a final response');
 
   const g = I.parseProviderResponse('gemini', {
     modelVersion: 'gemini-2.0-flash',
@@ -695,6 +695,44 @@ const LIVE_HTML = `
     <app-question-content-box>Câu 3: Điền số thích hợp: 7 × 6 = ...</app-question-content-box>
     <app-question-answer-view-for-student-at-full-test><input type="text" class="answer-input"></app-question-answer-view-for-student-at-full-test>
   </app-question-for-student-at-full-test>`;
+
+const routerCfg = {...CFG,provider:'openrouter',model:'nvidia/nemotron-3.5-super-vl:free'};
+function routerScenario(...steps) {
+  const env = freshEnv({fetch:scriptedFetch(steps)});
+  const [q] = ai.extractQuestions(liveDom(LIVE_HTML).window.document);
+  return {q, calls:env.fetch.calls};
+}
+
+test('OpenRouter recovery ignores reasoning-only output and retries truncated answers once', async () => {
+  const {q,calls} = routerScenario(jsonResponse({choices:[{message:{content:null,reasoning:'{"answer":"A"}'},finish_reason:'length'}]}),
+    openAIResponse('{"answer":"B"}'));
+  const result = await ai.analyzeQuestion(q,routerCfg,{fast:true});
+  assert.equal(result.answerText,'B. 4');
+  assert.equal(calls.length,2);
+  assert.ok(JSON.parse(calls[1].body).max_tokens > 256);
+  assert.equal(JSON.parse(calls[0].body).reasoning.enabled,false);
+});
+
+for (const content of ['**Đáp án: B**', 'B', '<think>{"answer":"A"}</think>\n{"answer":"B"}']) {
+  test('OpenRouter recovery accepts final label only: '+content, async () => {
+    const {q,calls} = routerScenario(openAIResponse(content));
+    assert.equal((await ai.analyzeQuestion(q,routerCfg,{fast:true})).answerText,'B. 4');
+    assert.equal(calls.length,1);
+  });
+}
+
+test('OpenRouter recovery rejects ambiguous or unfinished replies without caching', async () => {
+  const {q,calls} = routerScenario(openAIResponse('A hoặc B'),openAIResponse('<think>{"answer":"A"}'));
+  await assert.rejects(ai.analyzeQuestion(q,routerCfg,{fast:true}),e=>e.code==='NO_FINAL_ANSWER');
+  assert.equal(calls.length,2);
+  assert.equal(ai.cache.stats().entries,0);
+});
+
+test('OpenRouter recovery consumes quota and never retries past it', async () => {
+  const {q,calls} = routerScenario(openAIResponse('Chưa thể kết luận.'));
+  await assert.rejects(ai.analyzeQuestion(q,{...routerCfg,limits:{openrouter:1}},{fast:true}),e=>e.code==='QUOTA');
+  assert.equal(calls.length,1);
+});
 
 test('fast lookup: progress selects only the active block for extraction', () => {
   const {document: doc} = liveDom('<button>Câu 2/3</button>' + LIVE_HTML).window;

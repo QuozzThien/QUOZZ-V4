@@ -23,7 +23,7 @@
   'use strict';
 
   var VERSION = '5.2.1';
-  var PROMPT_VERSION = 'v5-1';
+  var PROMPT_VERSION = 'v5-3';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
   var SESSION_KEY = 'aza_ai_session_v2';
@@ -670,6 +670,7 @@
       max_tokens: maxTokens,
       stream: false
     };
+    if (p.id === 'openrouter' && opts.quickAnswer) payload.reasoning = { enabled: false };
     return { url: joinChatCompletionsUrl(p.baseUrl), init: { method: 'POST', headers: h, body: JSON.stringify(payload) }, provider: p, model: model };
   }
 
@@ -699,7 +700,7 @@
       var cand = data.candidates && data.candidates[0];
       var text = '';
       if (cand && cand.content && Array.isArray(cand.content.parts)) {
-        text = cand.content.parts.filter(function (p) { return typeof p.text === 'string'; }).map(function (p) { return p.text; }).join('');
+        text = cand.content.parts.filter(function (p) { return !p.thought && typeof p.text === 'string'; }).map(function (p) { return p.text; }).join('');
       }
       if (!text && data.promptFeedback && data.promptFeedback.blockReason) {
         throw new AIError('Gemini chặn nội dung: ' + data.promptFeedback.blockReason, { code: 'BLOCKED' });
@@ -715,8 +716,10 @@
     var choice = data.choices && data.choices[0];
     var msg = choice && choice.message;
     var out = msg && msg.content;
-    if (Array.isArray(out)) out = out.map(function (p) { return p && (p.text || ''); }).join('');
-    if (!out && msg && msg.reasoning) out = msg.reasoning;
+    if (Array.isArray(out)) out = out.filter(function (p) { return p && (!p.type || p.type === 'text' || p.type === 'output_text'); })
+      .map(function (p) { return p.text || ''; }).join('');
+    // A token-limited reasoning model can return analysis but no final content.
+    out = typeof out === 'string' ? out.replace(/<think\b[^>]*>[\s\S]*?(?:<\/think>|$)/gi, '').trim() : '';
     return {
       text: out || '',
       finishReason: (choice && choice.finish_reason) || '',
@@ -1757,6 +1760,46 @@
     };
   }
 
+  function finalAnswer(text, q) {
+    var parsed = parseAIJSON(text);
+    if (parsed || q.type !== 'mc') return parsed;
+    // Never infer a choice from a letter inside a sentence or unfinished JSON.
+    var s = text.replace(/[*`]/g, '').trim();
+    var match = /^(?:(?:đáp án(?: đúng)?|chọn|(?:final )?answer)\s*(?:là)?\s*[:\-]?\s*)?([A-H](?:\s*[,;&/]\s*[A-H])*)[.)]?$/i.exec(s);
+    if (!match) return null;
+    var labels = match[1].toUpperCase().split(/\s*[,;&/]\s*/);
+    return labels.every(function (l) { return q.options.some(function (o) { return o.label === l; }); })
+      ? { answer: labels.join(',') } : null;
+  }
+
+  async function requestAnswer(q, cfg, opts, images) {
+    var recover = opts.fast || cfg.provider === 'openrouter';
+    for (var attempt = 0; attempt <= 1; attempt++) {
+      var quick = !!opts.fast || attempt === 1;
+      var messages = buildQuestionPrompt(q, { fast: quick });
+      if (attempt) messages[0].content += ' Chỉ xuất đối tượng JSON hoàn chỉnh, không thêm văn bản.';
+      var res;
+      try {
+        res = await chat(cfg, messages, {
+          images: images, signal: opts.signal, timeoutMs: cfg.timeoutMs, maxRetries: attempt ? 0 : cfg.maxRetries,
+          maxTokens: quick ? Math.min(attempt ? 1024 : 256, cfg.maxTokens) : cfg.maxTokens,
+          temperature: quick ? 0 : cfg.temperature, quickAnswer: quick
+        });
+      } catch (e) {
+        if (!recover || e.code !== 'EMPTY_TEXT') throw e;
+        continue;
+      }
+      var truncated = /^(length|max_tokens)$/i.test(res.finishReason);
+      var parsed = truncated ? null : finalAnswer(res.text, q);
+      var norm = normalizeAIResult(parsed, q);
+      if (recover && (!norm.ok || (q.type === 'tf' && q.statements.some(function (s) {
+        return typeof norm.answer[s.label] !== 'boolean';
+      })))) continue;
+      return {res:res, parsed:parsed, norm:norm, quick:quick};
+    }
+    throw new AIError('Model chưa trả đáp án đầy đủ sau 2 lần. Thử đổi model hoặc tăng giới hạn token.', {code:'NO_FINAL_ANSWER'});
+  }
+
   function analyzeQuestion(q, cfg, opts) {
     opts = opts || {};
     cfg = normalizeConfig(cfg);
@@ -1816,22 +1859,18 @@
         if (comparison.status === 'mismatch') removeCachedAnswers(q);
         return Object.assign({}, cached, { cached: true, id: q.id, index: q.index, q: q.q, options: q.options, statements: q.statements, official: q.official, comparison: comparison });
       }
-      var messages = buildQuestionPrompt(q, { fast: opts.fast });
-      return chat(cfg, messages, {
-        images: images, signal: opts.signal, timeoutMs: cfg.timeoutMs, maxRetries: cfg.maxRetries,
-        maxTokens: opts.fast ? Math.min(256, cfg.maxTokens) : cfg.maxTokens, temperature: cfg.temperature
-      }).then(function (res) {
-        var parsed = parseAIJSON(res.text);
-        var norm = normalizeAIResult(parsed, q);
+      return requestAnswer(q, cfg, opts, images).then(function (out) {
+        var res = out.res, parsed = out.parsed, norm = out.norm;
+        if (out.quick && !opts.fast) key = cacheKey(Object.assign({}, parts, {mode:'fast'}));
         var result = Object.assign(baseResult(q), {
-          source: 'ai', provider: res.provider, model: res.model, fast: !!opts.fast,
+          source: 'ai', provider: res.provider, model: res.model, fast: out.quick,
           answer: norm.answer, answerText: norm.answerText,
           explanation: norm.explanation, steps: norm.steps,
           confidence: norm.confidence, notes: norm.notes, warning: norm.warning,
           comparison: compareWithOfficial(norm, q), images: images.length,
           usage: res.usage, latency: res.latency, raw: res.text
         });
-        if (!norm.ok) result.warning = (result.warning || '') + (parsed ? ' Định dạng đáp án chưa chuẩn.' : ' AI không trả về JSON; xem nội dung thô.');
+        if (!norm.ok) result.warning = parsed ? norm.warning : 'AI không trả về JSON hợp lệ. Hãy thử lại hoặc đổi model.';
         if (result.comparison.status === 'mismatch') removeCachedAnswers(q);
         else if (norm.ok) {
           var save = function () {
@@ -1923,6 +1962,7 @@
     fetchModels: fetchModels,
     buildQuestionPrompt: buildQuestionPrompt,
     parseAIJSON: parseAIJSON,
+    finalAnswer: finalAnswer,
     normalizeAIResult: normalizeAIResult,
     compareWithOfficial: compareWithOfficial,
     formatBankAnswer: formatBankAnswer,
@@ -3811,7 +3851,7 @@ const autoAI = (() => {
   function targets(q, r, inspecting = false) {
     const a = r.answer;
     if (!a || q.incompleteTF || r.warning || (r.source === 'ai' && q.images.length > r.images)) return null;
-    const parsed = r.source === 'ai' && AI.parseAIJSON(r.raw);
+    const parsed = r.source === 'ai' && AI.finalAnswer(r.raw, q);
     if (q.type === 'sa') {
       const inputs = q.el.querySelectorAll('input:not([type]),input[type="text"],input[type="number"],textarea,[contenteditable="true"]');
       const input = inputs[0];
@@ -4452,7 +4492,8 @@ const autoAI = (() => {
       state.busy = false;
       upsertResult(r);
       if (autoKey) showToast(q, r);
-      setStatus('Xong câu ' + (q.index + 1) + ' · nguồn: ' + (r.source === 'bank' ? 'ngân hàng' : 'AI') + (r.cached ? ' (cache)' : ''));
+      if (!r.answerText || (r.source === 'ai' && r.warning)) setStatus(r.warning || 'Chưa có đáp án.', true);
+      else setStatus('Xong câu ' + (q.index + 1) + ' · nguồn: ' + (r.source === 'bank' ? 'ngân hàng' : 'AI') + (r.cached ? ' (cache)' : ''));
       setProgress('');
       if (state.open) renderReviewBody();
       updateFooter();
