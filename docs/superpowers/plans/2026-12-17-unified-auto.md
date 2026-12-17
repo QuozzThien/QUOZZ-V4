@@ -30,10 +30,10 @@ Maintain Auto lock, versioned CDN, V4 source hash, existing bank and API limits.
 
 **Interfaces:** `analyzeQuestion(q,cfg,opts)` returns normalized result or explicit recovery failure.
 
-- [ ] Test `OpenRouter recovery`: `assert.equal(result.answerText,'B. 4')`, `assert.equal(fetch.calls.length,2)` for truncation; one call for clear final text. Check reasoning exclusion and quota.
-- [ ] Run `node --test --test-name-pattern=OpenRouter tests/ai-core.test.mjs` expecting failure.
-- [ ] Implement final content filtering, strict label fallback and bounded repair. Report invalid answers distinctly.
-- [ ] `npm run build:v5`, `npm test` green; commit.
+- [x] Test `OpenRouter recovery`: `assert.equal(result.answerText,'B. 4')`, `assert.equal(fetch.calls.length,2)` for truncation; one call for clear final text. Check reasoning exclusion and quota.
+- [x] Run `node --test --test-name-pattern=OpenRouter tests/ai-core.test.mjs` expecting failure.
+- [x] Implement final content filtering, strict label fallback and bounded repair. Report invalid answers distinctly.
+- [x] `npm run build:v5`, `npm test` green; commit.
 
 ### Task 2: V4 integration
 
@@ -41,10 +41,11 @@ Maintain Auto lock, versioned CDN, V4 source hash, existing bank and API limits.
 
 **Interfaces:** `autoAI.resolveStep(prog)` and `autoAI.resolveBlock(block)` consume Task 1 and confirm selection.
 
-- [ ] Test `unified Auto`: `assert.deepEqual(actions,['B','Kiểm tra','Câu tiếp','A','Kiểm tra','Nộp bài'])`; assert zero clicks after STOP and zero submits on wrong, invalid or scroll cases.
-- [ ] Run `node --test --test-name-pattern=unified tests/ai-ui.test.mjs` expecting failure.
-- [ ] Integrate optional bank/cache/AI lookup with V4 START/STOP, guard submission and retain verified persistence.
-- [ ] Document and build 5.3.0, `npm run check`, `npm test` green, commit.
+- [x] Test `unified Auto`: `assert.deepEqual(actions,['B','Kiểm tra','Câu tiếp','A','Kiểm tra','Nộp bài'])`; assert zero clicks after STOP and zero submits on wrong, invalid or scroll cases.
+- [x] Run `node --test --test-name-pattern=unified tests/ai-ui.test.mjs` expecting failure.
+- [x] Integrate optional bank/cache/AI lookup with V4 START/STOP, guard submission and retain verified persistence.
+- [x] Test xKiro Bearer model discovery and chat using selected ID; implement native select and discard stale lists on provider or key changes.
+- [x] Document and build 5.3.0, `npm run check`, `npm test` green, commit.
 
 ## Release
 

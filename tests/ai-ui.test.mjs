@@ -480,11 +480,12 @@ const autoMC = `<app-question-content-box>Câu 1: ${autoStem}</app-question-cont
   <div class="item-answer"><button>A</button><span>3</span></div>`;
 
 async function autoPage(t, { html = autoMC, locked = false, bank = [], accept = true,
-  answer = {answer:'B'}, fetchMock, review = false } = {}) {
-  const calls = [], clicks = [];
+  answer = {answer:'B'}, fetchMock, review = false, scroll = false } = {}) {
+  const calls = [], clicks = [], actions = [];
   const dom = makeDom({
-    url: 'https://azota.vn/test/' + (review ? 'answer-test' : 'take-training') + '/abc',
-    html: review ? REVIEW_HTML : `<main><button>Câu 1/8</button><app-question-for-student-at-step-page>${html}</app-question-for-student-at-step-page><button>Nộp bài</button></main>`,
+    url: 'https://azota.vn/vi/test/' + (review ? 'answer-test' : scroll ? 'take' : 'take-training') + '/abc',
+    html: review ? REVIEW_HTML : scroll ? `<main>${html}<button class="btn-sm btn-primary">Nộp bài</button></main>` :
+      `<main azt-track-service="take-training"><button>Câu 1/8</button><app-question-for-student-at-step-page>${html}</app-question-for-student-at-step-page><button class="btn-primary">Kiểm tra</button></main>`,
     fetchMock: async (_, init) => {
       calls.push(init);
       return fetchMock ? fetchMock(init) : openAIResponse(JSON.stringify(answer));
@@ -494,10 +495,17 @@ async function autoPage(t, { html = autoMC, locked = false, bank = [], accept = 
   t.after(() => w.close());
   w.localStorage.setItem('apa_bank', JSON.stringify(bank));
   w.localStorage.setItem('apa_on', 'false');
+  w.localStorage.setItem('apa_autostart','false');
+  w.localStorage.setItem('apa_speed',JSON.stringify({mult:6}));
+  const visible = () => ({width:120,height:36,top:180,bottom:216});
+  w.HTMLElement.prototype.scrollIntoView = function () {};
+  doc.querySelectorAll('main button').forEach(b => { b.getBoundingClientRect = visible; });
   // Emulate an already unlocked test profile without a production key.
   const testCode = BUNDLE.replace(/const AUTO_KEY = \{ HASH: '[^']+'/, "const AUTO_KEY = { HASH: 'fixture'");
   if (!locked) w.localStorage.setItem('apa_key_h', JSON.stringify('fixture'));
   doc.querySelector('main')?.addEventListener('click', e => {
+    actions.push(e.target.textContent);
+    if (!e.target.closest('.item-answer,app-question-for-student-at-step-page')) return;
     clicks.push(e.target.textContent);
     if (accept) e.target.classList.add('selected-answer');
   });
@@ -507,12 +515,122 @@ async function autoPage(t, { html = autoMC, locked = false, bank = [], accept = 
   ui.state.cfg.apiKey = 'gsk_fixture';
   const mode = buttonByText(doc, 'Auto AI');
   assert.ok(mode, 'mode in AUTO menu');
-  return {w, doc, ui, mode, calls, clicks, bank: () => JSON.parse(w.localStorage.getItem('apa_bank'))};
+  const startButton = buttonByText(doc,'START');
+  function start() { mode.click(); startButton.click(); }
+  return {w, doc, ui, mode, start, startButton, actions, calls, clicks, bank: () => JSON.parse(w.localStorage.getItem('apa_bank'))};
 }
+
+test('xKiro: choose a model using unsaved key, then use the selected model for chat', async t => {
+  const requests = [];
+  const dom = makeDom({url:'https://azota.vn/vi/test/take/abc',html:'<main></main>',
+    fetchMock:async (url,init) => {
+      requests.push({url,init});
+      return url.endsWith('/models') ? jsonResponse({data:[{id:'openai/gpt-5.6-sol'},{id:'other/model'}]}) : openAIResponse('pong');
+    }});
+  const w=dom.window;
+  t.after(()=>w.close());
+  runBundle(dom);
+  await waitFor(()=>w.__AZA5_AI_UI__?.state.cfg);
+  w.__AZA5_AI_UI__.open();
+  const root=w.document.getElementById('aza-ai-root');
+  buttonByText(root,'Cấu hình').click();
+  const provider = root.querySelector('select');
+  const input=root.querySelector('input[type=password]');
+  input.value='previous-provider-key';
+  provider.value='xkiro';
+  assert.equal(provider.value,'xkiro');
+  provider.dispatchEvent(new w.Event('change'));
+  assert.equal(input.value,'');
+  input.value='xkiro-fixture';
+  buttonByText(root,'Tải danh sách model').click();
+  const select=await waitFor(()=>root.querySelector('select[aria-label="Chọn model"] option[value="other/model"]')?.parentElement);
+  assert.equal(requests[0].url,'https://api.xkiro.com/v1/models');
+  assert.equal(requests[0].init.headers.Authorization,'Bearer xkiro-fixture');
+  assert.equal((await w.AZA_AI.getConfig()).apiKey,'');
+  select.value='other/model';
+  select.dispatchEvent(new w.Event('change'));
+  buttonByText(root,'Kiểm tra kết nối').click();
+  await waitFor(()=>requests.length===2);
+  assert.equal(requests[1].url,'https://api.xkiro.com/v1/chat/completions');
+  assert.equal(JSON.parse(requests[1].init.body).model,'other/model');
+  assert.equal(requests[1].init.headers.Authorization,'Bearer xkiro-fixture');
+});
+
+test('unified Auto: START uses bank then AI, checks, advances and submits only a successful last step', async t => {
+  const p = await autoPage(t, {bank:[{type:'mc',q:autoStem,opts:['3','4'],a:[1]}],
+    fetchMock: () => openAIResponse('Đáp án: A')});
+  const progress = p.doc.querySelector('main button'), control = p.doc.querySelector('main .btn-primary');
+  progress.textContent = 'Câu 1/2';
+  control.addEventListener('click', () => {
+    const label = control.textContent;
+    p.w.setTimeout(() => {
+      if (label === 'Kiểm tra') control.textContent = progress.textContent === 'Câu 1/2' ? 'Câu tiếp' : 'Nộp bài';
+      if (label === 'Câu tiếp') {
+        progress.textContent = 'Câu 2/2';
+        p.doc.querySelector('app-question-for-student-at-step-page').innerHTML = autoMC.replace('Câu 1:', 'Câu 2:').replace(autoStem, 'Chọn kết quả phép tính chín chia ba?');
+        control.textContent = 'Kiểm tra';
+      }
+    },15);
+  });
+  p.mode.click();
+  assert.equal(p.startButton.disabled,false);
+  await sleep(160);
+  assert.deepEqual(p.actions,[]);
+  p.startButton.click();
+  await waitFor(() => p.actions.includes('Nộp bài'),3000,'last step');
+  assert.deepEqual(p.actions,['B','Kiểm tra','Câu tiếp','A','Kiểm tra','Nộp bài']);
+  assert.equal(p.calls.length,1);
+  assert.equal(p.bank().length,2);
+});
+
+test('unified Auto: an empty bank can start, incorrect result stops and removes the answer', async t => {
+  const p = await autoPage(t);
+  const b = p.doc.querySelector('main .btn-primary');
+  p.doc.querySelector('main button').textContent = 'Câu 1/1';
+  b.onclick = () => p.w.setTimeout(() => { b.textContent = 'Thử lại'; },20);
+  p.start();
+  await waitFor(() => p.actions.includes('Kiểm tra') && !p.bank().length,2000,'wrong grade');
+  assert.deepEqual(p.actions,['B','Kiểm tra']);
+  assert.equal(p.w.AZA_AI.cache.stats().entries,0);
+});
+
+test('unified Auto: invalid model output stops before checking or submitting', async t => {
+  const p = await autoPage(t,{fetchMock:()=>openAIResponse('Không có đáp án rõ ràng')});
+  p.start();
+  await waitFor(() => p.calls.length === 2 && !p.ui.state.busy, 1500);
+  assert.equal(p.calls.length,2);
+  assert.deepEqual(p.actions,[]);
+  assert.match(p.doc.querySelector('.aza-auto-log').textContent,/đáp án|model/i);
+});
+
+test('unified Auto: a pre-existing submit button is not a successful final grade', async t => {
+  const p = await autoPage(t);
+  p.doc.querySelector('main button').textContent = 'Câu 1/1';
+  const submit = p.doc.createElement('button');
+  submit.textContent = 'Nộp bài';
+  submit.className = 'btn-primary';
+  submit.getBoundingClientRect = () => ({height:40,width:140,top:500,bottom:540});
+  p.doc.querySelector('main').appendChild(submit);
+  p.start();
+  await waitFor(() => p.actions.includes('Kiểm tra'));
+  await sleep(150);
+  assert.deepEqual(p.actions,['B','Kiểm tra']);
+});
+
+test('unified Auto: scroll processes each block exactly once and leaves submit untouched', async t => {
+  const html = [autoStem,'Hãy tính giá trị hai nhân hai'].map((stem,i) =>
+    `<app-question-for-student-at-full-test><div class="question-head">Câu ${i+1}</div>${autoMC.replace(autoStem,stem).replace('Câu 1:', '')}</app-question-for-student-at-full-test>`
+  ).join('');
+  const p = await autoPage(t,{scroll:true,html});
+  p.start();
+  await waitFor(() => p.bank().length === 2,3000,'scroll answers');
+  assert.deepEqual(p.actions,['B','B']);
+  assert.equal(p.calls.length,2);
+});
 
 test('Auto AI: locked AUTO cannot select, even on a direct click', async t => {
   const p = await autoPage(t, {locked:true});
-  p.mode.click();
+  p.start();
   await sleep(250);
   assert.deepEqual(p.clicks, []);
   assert.equal(p.calls.length, 0);
@@ -521,7 +639,7 @@ test('Auto AI: locked AUTO cannot select, even on a direct click', async t => {
 
 test('Auto AI: shuffled MC confirmed once, tagged in V4, then discarded with wrong cache', async t => {
   const p = await autoPage(t);
-  p.mode.click();
+  p.start();
   await waitFor(() => p.bank().length, 1500, 'saved choice');
   assert.deepEqual(p.clicks, ['B']);
   assert.equal(p.bank()[0].ai, 'pending');
@@ -540,7 +658,7 @@ test('Auto AI: shuffled MC confirmed once, tagged in V4, then discarded with wro
 test('Auto AI: reuse bank on shuffled labels without API call or duplicate', async t => {
   const bank = [{type:'mc',q:autoStem,opts:['3','4'],a:[1]}];
   const p = await autoPage(t, {bank});
-  p.mode.click();
+  p.start();
   await waitFor(() => p.clicks.length);
   assert.deepEqual(p.clicks, ['B']);
   assert.equal(p.calls.length, 0);
@@ -549,11 +667,20 @@ test('Auto AI: reuse bank on shuffled labels without API call or duplicate', asy
 
 test('Auto AI: a delayed step update must not assign the old stem to a new step', async t => {
   const p = await autoPage(t, {html:'<app-question-content-box>Tính ba nhân bốn</app-question-content-box><input>', answer:{answer:'12'}});
-  p.mode.click();
+  const control = p.doc.querySelector('main .btn-primary');
+  control.onclick = () => {
+    if (p.doc.querySelector('main button').textContent !== 'Câu 1/8') return;
+    if (control.textContent === 'Kiểm tra') control.textContent = 'Câu tiếp';
+    else {
+      control.textContent = 'Kiểm tra';
+      p.doc.querySelector('main button').textContent = 'Câu 2/8';
+      p.doc.querySelector('main input').value = '';
+    }
+  };
+  p.start();
   await waitFor(() => p.bank().length === 1);
+  await waitFor(() => p.doc.querySelector('main button').textContent === 'Câu 2/8');
   const input = p.doc.querySelector('main input');
-  input.value = '';
-  p.doc.querySelector('main button').textContent = 'Câu 2/8';
   await sleep(320);
   assert.equal(input.value, '');
   p.doc.querySelector('app-question-content-box').textContent = 'Tính sáu cộng sáu';
@@ -565,7 +692,7 @@ test('Auto AI: changing a draft while waiting prevents overwriting the user', as
   let finish;
   const p = await autoPage(t, {html:'<app-question-content-box>Tính ba nhân bốn</app-question-content-box><input>',
     fetchMock: () => new Promise(resolve => {finish=resolve;})});
-  p.mode.click();
+  p.start();
   await waitFor(() => finish);
   const input = p.doc.querySelector('main input');
   input.value = 'draft';
@@ -577,7 +704,7 @@ test('Auto AI: changing a draft while waiting prevents overwriting the user', as
 
 test('patch: an alert inside the exercise cannot invalidate a correct answer', async t => {
   const p = await autoPage(t);
-  p.mode.click();
+  p.start();
   await waitFor(() => p.bank().length);
   p.doc.querySelector('main').insertAdjacentHTML('beforeend','<div role="alert">Mất mạng <button>Thử lại</button></div>');
   await sleep(180);
@@ -586,7 +713,7 @@ test('patch: an alert inside the exercise cannot invalidate a correct answer', a
 
 test('patch: re-rendered selection and exercise retry still remove the wrong answer', async t => {
   const p = await autoPage(t);
-  p.mode.click();
+  p.start();
   await waitFor(() => p.bank().length);
   const chosen = p.doc.querySelector('.item-answer .selected-answer');
   chosen.replaceWith(chosen.cloneNode(true));
@@ -607,7 +734,7 @@ test('patch: stop before overriding a manual pick during delayed TF confirmation
     p.w.setTimeout(() => buttons[2].classList.add('selected-answer'), 15);
     p.w.setTimeout(() => buttons[0].classList.add('selected-answer'), 40);
   };
-  p.mode.click();
+  p.start();
   await waitFor(() => p.clicks.length && !p.ui.state.busy);
   assert.deepEqual(p.clicks,['Đúng']);
   assert.equal(p.bank().length,0);
@@ -621,7 +748,7 @@ test('patch: switching modes preserves a bank explanation for the same answer', 
   buttonByText(p.doc,'Phân tích câu đang xem').click();
   await waitFor(() => p.ui.state.results[0]?.explanation);
   p.ui.close();
-  p.mode.click();
+  p.start();
   await waitFor(() => p.clicks.length && !p.ui.state.busy);
   assert.equal(p.ui.state.results[0].explanation,'Hai cộng hai là bốn.');
 });
@@ -629,7 +756,7 @@ test('patch: switching modes preserves a bank explanation for the same answer', 
 test('Auto AI: a retry control unrelated to this exercise is not a grade', async t => {
   const p = await autoPage(t);
   p.doc.body.insertAdjacentHTML('beforeend','<aside><button>Thử lại</button></aside>');
-  p.mode.click();
+  p.start();
   await waitFor(() => p.clicks.length && !p.ui.state.busy);
   assert.equal(p.bank().length,1);
 });
@@ -639,7 +766,7 @@ test('Auto AI: short answer fires input and stores the complete signed value', a
   const input = p.doc.querySelector('main input');
   let typed;
   input.addEventListener('input', () => { typed = input.value; });
-  p.mode.click();
+  p.start();
   await waitFor(() => p.bank().length, 1500, 'saved input');
   assert.equal(typed, '-7');
   assert.equal(p.bank()[0].ai, 'pending');
@@ -651,7 +778,7 @@ test('Auto AI: true/false binds to statement labels and confirms every row', asy
     <div>b. Trăng phát sáng<button>Đúng</button><button>Sai</button></div>
     <div>a. Trái đất quay<button>Đúng</button><button>Sai</button></div>`,
     answer:{statementAnswers:{a:true,b:false}}});
-  p.mode.click();
+  p.start();
   await waitFor(() => p.bank().length, 1500, 'saved true/false');
   assert.deepEqual(p.clicks,['Sai','Đúng']);
   assert.equal(p.bank()[0].ai,'pending');
@@ -662,7 +789,7 @@ for (const stop of ['STOP', 'KHOÁ LẠI', 'change']) {
   test(`Auto AI: ${stop} prevents a late response from clicking`, async t => {
     let finish;
     const p = await autoPage(t, {fetchMock: () => new Promise(resolve => {finish=resolve;})});
-    p.mode.click();
+    p.start();
     await waitFor(() => finish);
     if (stop === 'change') p.doc.querySelector('main button').textContent = 'Câu 2/8';
     else buttonByText(p.doc,stop).click();
@@ -683,7 +810,7 @@ for (const [name, opts] of [
 ]) {
   test(`Auto AI: ${name} cannot pollute bank`, async t => {
     const p = await autoPage(t, opts);
-    p.mode.click();
+    p.start();
     await waitFor(() => !p.doc.querySelector('.aza-ai-toast').hidden, 1500);
     assert.deepEqual(p.clicks, opts.accept === false ? ['B'] : []);
     assert.equal(p.bank().length,0);

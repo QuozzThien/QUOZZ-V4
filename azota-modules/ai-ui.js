@@ -35,7 +35,7 @@
   var followed = '', followTimer, toastTimer, autoRequest;
   function bridge() { return window.__AZA4__ && window.__AZA4__.autoAI; }
   function selecting() { return !!(bridge() && bridge().enabled()); }
-  function following() { return state.cfg && (state.cfg.autoNext || selecting()); }
+  function following() { return state.cfg && state.cfg.autoNext && !selecting(); }
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -390,19 +390,20 @@
     var live = qs[0].live;
     els.reviewBody.appendChild(el('div', 'aza-ai-note',
       (live ? 'Chế độ làm bài: ' : 'Chế độ ôn tập: ') + qs.length + ' câu trên trang. Ưu tiên ngân hàng V4.' +
-      (live ? (selecting() ? ' Auto AI đang tự chọn. Bạn tự chuyển câu và nộp bài.' : ' AI chỉ đề xuất, không tự chọn hay nộp bài. Bật tự chọn trong AUTO.') : ' Câu chưa khớp hoặc độ tương đồng thấp mới gọi AI.')));
+      (live ? (selecting() ? ' Auto AI: dùng START/STOP trong AUTO. Luyện tập tự nộp sau câu cuối đúng; bài cuộn tự tay nộp.' : ' AI chỉ đề xuất, không tự chọn hay nộp bài. Bật tự chọn trong AUTO.') : ' Câu chưa khớp hoặc độ tương đồng thấp mới gọi AI.')));
 
     var bCur = btn('🔍 Phân tích câu đang xem', 'primary', function () { analyzeCurrent(); });
     var bAll = btn('⚡ Quét toàn bộ trang (' + qs.length + ' câu)', '', function () { analyzeAllNow(); });
     var bStop = btn('■ Dừng', 'danger', function () {
+      if (bridge()?.running()) bridge().stop();
       cancelAnalysis();
       setProgress('');
       setStatus('Đã dừng phân tích.');
       renderReviewBody();
     });
-    bCur.disabled = state.busy;
-    bAll.disabled = state.busy || !qs.length;
-    bStop.disabled = !state.busy;
+    bCur.disabled = state.busy || !!bridge()?.running();
+    bAll.disabled = bCur.disabled || !qs.length;
+    bStop.disabled = !bCur.disabled;
     els.reviewBody.appendChild(row(bCur, bAll));
     els.reviewBody.appendChild(bStop);
 
@@ -442,8 +443,45 @@
     state.results.sort(function (a, b) { return (a.index || 0) - (b.index || 0); });
   }
 
+  async function resolveAuto(q, current, signal) {
+    if (!bridge()?.running() || signal.aborted || !current()) return false;
+    state.busy = true;
+    state.current = null;
+    state.results = state.results.filter(function (r) {
+      return r.id === q.id && r.index === q.index && AI.questionSignature(r) === AI.questionSignature(q);
+    });
+    hideToast();
+    setStatus('Auto AI đang tra câu ' + (q.index + 1) + '…');
+    if (state.open) renderReviewBody();
+    var commitCache;
+    try {
+      var r = await AI.analyzeQuestion(q, Object.assign({}, state.cfg, {autoExplainBank:false}), {
+        azaApi: window.__AZA4__, fast:true, signal:signal, deferCache:function (save) { commitCache = save; }
+      });
+      if (!current()) return false;
+      var applied = await bridge().applyAutoAnswer(q, r, current);
+      if (!current()) return false;
+      if (applied && commitCache) commitCache();
+      upsertResult(r);
+      showToast(q, r);
+      setStatus(applied ? 'Đã chọn câu ' + (q.index+1) : 'Không xác nhận được lựa chọn. Auto đã dừng.', !applied);
+      return applied;
+    } catch (e) {
+      if (current()) {
+        setStatus(e.message, true);
+        showToast(q, {warning:e.message});
+        upsertResult({id:q.id, index:q.index, q:q.q, type:q.type, source:'error', error:e.message});
+      }
+      throw e;
+    } finally {
+      state.busy = false;
+      if (state.open) renderReviewBody();
+      updateFooter();
+    }
+  }
+
   function analyzeCurrent(autoKey, explainId) {
-    if (state.busy) return;
+    if (state.busy || bridge()?.running()) return;
     if (!state.cfg) { setStatus('Đang tải cấu hình...', true); return; }
     var qs = autoKey && !state.open ? null : questionsNow();
     if (qs) syncQuestions(qs);
@@ -469,24 +507,10 @@
       }
       return true;
     }
-    var commitCache;
     AI.analyzeQuestion(q, cfg, {
-      azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId,
-      deferCache: autoKey && selecting() ? function (save) { commitCache = save; } : null
-    }).then(async function (r) {
+      azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId
+    }).then(function (r) {
       if (!stillCurrent()) return;
-      if (autoKey && selecting()) {
-        var applied = await bridge().applyAutoAnswer(q, r, stillCurrent);
-        if (!stillCurrent()) return;
-        if (applied && bridge().reconcile([q])) {
-          state.busy = false;
-          autoRequest = null;
-          setStatus('Đã loại đáp án AI sai.', true);
-          if (state.open) renderReviewBody();
-          return;
-        }
-        if (applied && commitCache) commitCache();
-      }
       autoRequest = null;
       state.busy = false;
       upsertResult(r);
@@ -612,12 +636,13 @@
     var keyWrap = field('API Key (chỉ lưu trên thiết bị, không gửi lên GitHub)', keyIn);
     keyWrap.appendChild(eye);
     els.settingsBody.appendChild(keyWrap);
-    if (preset.keyUrl) {
+    {
       var keyNote = el('div', 'aza-ai-note');
       keyNote.appendChild(document.createTextNode('Lấy key tại: '));
       var a = document.createElement('a');
       a.href = preset.keyUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
       a.textContent = preset.keyUrl; a.style.color = '#00e5ff';
+      keyNote.hidden = !preset.keyUrl;
       keyNote.appendChild(a);
       els.settingsBody.appendChild(keyNote);
     }
@@ -636,7 +661,25 @@
     modelIn.value = cfg.model || '';
     var dlId = 'aza-ai-models';
     var dl = document.createElement('datalist'); dl.id = dlId;
-    (preset.models || []).forEach(function (m) { var o = document.createElement('option'); o.value = m; dl.appendChild(o); });
+    var picker = el('select', 'aza-ai-sel');
+    picker.setAttribute('aria-label', 'Chọn model');
+    var modelRequest;
+    function populateModels(list) {
+      clear(dl);
+      clear(picker);
+      picker.add(new Option('Chọn model (' + list.length + ') hoặc nhập tay', ''));
+      list.forEach(function (id) {
+        picker.add(new Option(id,id));
+        dl.appendChild(new Option(id,id));
+      });
+      picker.value = list.includes(modelIn.value) ? modelIn.value : '';
+    }
+    populateModels(preset.models || []);
+    picker.onchange = function () { modelIn.value = picker.value; };
+    modelIn.oninput = function () { picker.value = modelIn.value; };
+    var loadSlot = el('div');
+    els.settingsBody.appendChild(loadSlot);
+    els.settingsBody.appendChild(field('Chọn model', picker));
     modelIn.setAttribute('list', dlId);
     els.settingsBody.appendChild(field('Model (có thể nhập tay)', modelIn));
     els.settingsBody.appendChild(dl);
@@ -735,28 +778,34 @@
       });
     });
 
-    var bModels = btn('📥 Tải danh sách model từ provider', '', function () {
+    function resetModels() {
+      if (modelRequest) modelRequest.abort();
+      modelRequest = null;
+      bModels.disabled = false;
+      populateModels(AI.getPreset(sel.value).models || []);
+    }
+    keyIn.oninput = baseIn.oninput = resetModels;
+    var bModels = btn('📥 Tải danh sách model theo API Key', '', function () {
       var patch = readForm();
+      var request = modelRequest = new AbortController();
       bModels.disabled = true;
       setStatus('Đang tải danh sách model...');
-      AI.saveConfig(patch).then(function (next) {
-        state.cfg = next;
-        return AI.fetchModels(next);
-      }).then(function (list) {
+      AI.fetchModels(patch, request.signal).then(function (list) {
+        if (request !== modelRequest || !picker.isConnected) return;
         bModels.disabled = false;
         if (!list || !list.length) { setStatus('Provider không trả về model nào.', true); return; }
-        clear(dl);
-        list.forEach(function (m) { var o = document.createElement('option'); o.value = m; dl.appendChild(o); });
-        modelIn.placeholder = list.slice(0, 3).join(' | ');
-        setStatus('Đã tải ' + list.length + ' model. Gõ vào ô Model để chọn.');
+        populateModels(list);
+        setStatus('Đã tải ' + list.length + ' model. Chọn model rồi lưu cấu hình.');
       }).catch(function (e) {
+        if (request !== modelRequest || !picker.isConnected) return;
         bModels.disabled = false;
         setStatus('Không tải được model: ' + e.message, true);
       });
     });
 
+    loadSlot.appendChild(bModels);
     els.settingsBody.appendChild(bSave);
-    els.settingsBody.appendChild(row(bTest, bModels));
+    els.settingsBody.appendChild(bTest);
 
     var bClearKey = btn('Xoá API Key', 'danger', function () {
       AI.saveConfig({ apiKey: '' }).then(function (next) {
@@ -786,13 +835,15 @@
       var p = AI.getPreset(sel.value) || {};
       baseIn.placeholder = p.baseUrl || 'https://.../v1';
       modelIn.placeholder = p.defaultModel || 'tên model';
-      clear(dl);
-      (p.models || []).forEach(function (m) { var o = document.createElement('option'); o.value = m; dl.appendChild(o); });
-      if (!baseIn.value || Object.keys(AI.PROVIDERS).some(function (k) { return (AI.PROVIDERS[k].baseUrl || '') === baseIn.value; })) baseIn.value = '';
-      if (!modelIn.value || Object.keys(AI.PROVIDERS).some(function (k) { return (AI.PROVIDERS[k].defaultModel || '') === modelIn.value; })) modelIn.value = '';
-      modelIn.setAttribute('list', dlId);
-      var p2 = AI.getPreset(sel.value) || {};
-      limitIn.value = state.cfg.limits[sel.value] !== undefined ? state.cfg.limits[sel.value] : (p2.freeLimit || 0);
+      keyNote.hidden = !p.keyUrl;
+      a.href = a.textContent = p.keyUrl || '';
+      keyIn.placeholder = p.requiresKey ? 'Dán API Key vào đây' : 'Không bắt buộc với endpoint tự nhập';
+      keyIn.type = 'password'; eye.textContent = 'Hiện';
+      keyIn.value = sel.value === cfg.provider ? cfg.apiKey : '';
+      baseIn.value = sel.value === cfg.provider ? cfg.baseUrl : '';
+      modelIn.value = sel.value === cfg.provider ? cfg.model : '';
+      resetModels();
+      limitIn.value = state.cfg.limits[sel.value] !== undefined ? state.cfg.limits[sel.value] : (p.freeLimit || 0);
     };
   }
 
@@ -959,6 +1010,15 @@
     setInterval(syncSplash, 1000);
 
     var refreshTimer, scrollTimer;
+    window.addEventListener('aza-auto-finished', function () {
+      if (state.open) renderReviewBody();
+    });
+    window.addEventListener('aza-auto-wrong', function () {
+      hideToast();
+      state.results = [];
+      setStatus('Azota báo sai. Auto đã dừng.', true);
+      if (state.open) renderReviewBody();
+    });
     window.addEventListener('aza-auto-ai', function () {
       cancelAnalysis();
       followQuestion(null, true);
@@ -968,6 +1028,7 @@
       }
     });
     function refresh() {
+      if (bridge()?.running()) return;
       var live = currentLive();
       if (bridge() && (live || AI.isReviewPage(location, document))) {
         if (bridge().reconcile(live ? [live] : questionsNow())) {
@@ -1005,6 +1066,7 @@
       attributes: true, attributeFilter: ['hidden', 'aria-busy', 'aria-hidden', 'src', 'data-sticky-question-id'] });
 
     window.__AZA5_AI_UI__ = {
+      resolveAuto: resolveAuto,
       toggle: toggle,
       open: function () { setOpen(true); },
       close: function () { setOpen(false); },

@@ -13,7 +13,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.2.1';
+  var VERSION = '5.3.0';
   var PROMPT_VERSION = 'v5-3';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -233,6 +233,12 @@
       keyUrl: 'https://openrouter.ai/keys',
       docs: 'https://openrouter.ai/docs/api-reference/overview'
     },
+    xkiro: {
+      id: 'xkiro', label: 'xKiro', kind: 'openai',
+      baseUrl: 'https://api.xkiro.com/v1',
+      defaultModel: 'openai/gpt-5.6-sol', models: ['openai/gpt-5.6-sol'],
+      requiresKey: true, freeLimit: 0, keyUrl: '', docs: ''
+    },
     gemini: {
       id: 'gemini', label: 'Google Gemini', kind: 'gemini',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
@@ -259,7 +265,7 @@
   };
 
   var DEFAULT_LIMITS = {
-    groq: 1000, openrouter: 50, gemini: 200, openai: 0, custom: 0
+    groq: 1000, openrouter: 50, xkiro: 0, gemini: 200, openai: 0, custom: 0
   };
 
   var DEFAULT_CONFIG = {
@@ -592,10 +598,10 @@
     return b + '/models/' + encodeURIComponent(model) + ':generateContent';
   }
 
-  function assertUsable(cfg, p) {
+  function assertUsable(cfg, p, listing) {
     if (!p.baseUrl) throw new AIError('Chưa nhập Base URL.', { code: 'NO_BASE_URL', provider: p.id });
     if (p.requiresKey && !p.apiKey) throw new AIError('Chưa nhập API Key cho ' + p.label + '.', { code: 'NO_KEY', provider: p.id });
-    if (!p.model) throw new AIError('Chưa nhập Model.', { code: 'NO_MODEL', provider: p.id });
+    if (!listing && !p.model) throw new AIError('Chưa nhập Model.', { code: 'NO_MODEL', provider: p.id });
     if (!/^https?:\/\//i.test(p.baseUrl)) throw new AIError('Base URL phải bắt đầu bằng https:// (hoặc http://localhost khi thử nghiệm).', { code: 'BAD_URL', provider: p.id });
     if (/^http:\/\//i.test(p.baseUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(p.baseUrl)) {
       throw new AIError('Azota chạy HTTPS nên Base URL http:// sẽ bị trình duyệt chặn. Hãy dùng https:// hoặc localhost.', { code: 'MIXED_CONTENT', provider: p.id });
@@ -911,19 +917,19 @@
     });
   }
 
-  function fetchModels(cfg) {
+  async function fetchModels(cfg, signal) {
     cfg = normalizeConfig(cfg);
     var p = resolveProvider(cfg);
-    assertUsable(cfg, p);
+    assertUsable(cfg, p, true);
     var url, headers = {};
     if (p.kind === 'gemini') {
       url = p.baseUrl.replace(/\/+$/, '') + '/models?pageSize=100';
       if (p.apiKey) headers['x-goog-api-key'] = p.apiKey;
     } else {
-      url = p.baseUrl.replace(/\/+$/, '') + '/models';
+      url = p.baseUrl.replace(/\/chat\/completions$/i, '') + '/models';
       if (p.apiKey) headers.Authorization = 'Bearer ' + p.apiKey;
     }
-    return requestWithTimeout(url, { method: 'GET', headers: headers }, 20000, null).then(function (res) {
+    return requestWithTimeout(url, { method: 'GET', headers: headers }, 20000, signal).then(function (res) {
       if (!res.ok) return errorFromResponse(res, cfg).then(function (e) { throw e; });
       return res.json().then(function (data) {
         var list = [];
@@ -935,7 +941,7 @@
             else if (m && (m.id || m.name)) list.push(m.id || m.name);
           });
         }
-        return Array.from(new Set(list)).sort();
+        return Array.from(new Set(list.filter(function (id) { return typeof id === 'string' && id.trim(); }))).sort();
       });
     });
   }

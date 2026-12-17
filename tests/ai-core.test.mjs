@@ -136,6 +136,15 @@ test('buildRequest: groq request shape + image parts', () => {
   assert.equal(body.messages[1].content[1].image_url.url, 'data:image/jpeg;base64,AAAA');
 });
 
+test('xKiro default matches provided example; custom model discovery needs no model', async () => {
+  const env = freshEnv({fetch:scriptedFetch([jsonResponse({data:[{id:'demo'}]})])});
+  const cfg = I.normalizeConfig({provider:'xkiro',apiKey:'fixture'});
+  assert.equal(I.buildRequest(cfg,[{role:'user',content:'Hello'}],{}).model,'openai/gpt-5.6-sol');
+  const list = await ai.fetchModels({provider:'custom',baseUrl:'https://api.example.com/v1/chat/completions',apiKey:'fixture',model:''});
+  assert.deepEqual(list,['demo']);
+  assert.equal(env.fetch.calls[0].url,'https://api.example.com/v1/models');
+});
+
 test('buildRequest: openrouter headers and custom endpoint variants', () => {
   const or = I.normalizeConfig({ provider: 'openrouter', apiKey: 'sk-or-test-123456' });
   const r1 = I.buildRequest(or, [{ role: 'user', content: 'hi' }], {});

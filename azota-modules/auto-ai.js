@@ -1,8 +1,10 @@
 // Installed by build-v5 inside V4's closure, before start() loads the bank.
 const autoAI = (() => {
   const AI = window.AZA_AI;
-  let active = false, lastPick = null;
-  const enabled = () => active && autoUnlocked && !autoRunning;
+  let active = false, lastPick = null, session = null, failure = '', paintMode;
+  const enabled = () => active && autoUnlocked;
+  const running = () => !!session;
+  const valid = () => enabled() && session && !session.controller.signal.aborted && !autoStop && location.href === session.href;
 
   function install(box, startButton, stopButton) {
     const mode = btn('', () => {
@@ -10,26 +12,172 @@ const autoAI = (() => {
       if (autoRunning) { logAuto('Bấm STOP để dừng Auto V4 trước.'); return; }
       setMode(!active);
     });
-    const note = h('div', 'aza-note', 'Auto AI chỉ chọn câu đang xem và lưu đáp án AI. Bạn tự chuyển câu và nộp bài.');
+    const note = h('div', 'aza-note', 'Bật AI rồi bấm START. Ưu tiên ngân hàng, thiếu mới gọi AI. Luyện tập: tự kiểm tra, chuyển câu và nộp khi đúng câu cuối. Bài cuộn: bạn tự nộp.');
     const v4Note = box.firstElementChild;
-    function paintMode() {
-      mode.textContent = active ? '🤖 Auto AI – tự chọn: BẬT' : '🤖 Auto AI: Chỉ hiện đáp án';
+    paintMode = function () {
+      mode.textContent = active ? '🤖 Auto AI: BẬT · Ngân hàng + AI' : '🤖 Auto AI: TẮT · Chỉ ngân hàng';
       mode.classList.toggle('go', active);
       mode.setAttribute('aria-pressed', String(active));
-      startButton.disabled = bAutoMode.disabled = v4Note.hidden = active;
-    }
+      startButton.disabled = mode.disabled = running();
+      v4Note.hidden = active;
+    };
     function setMode(next) {
       if (active === next) return;
       active = next;
       blockedHref = location.href;
       paintMode();
-      logAuto(active ? 'Auto AI đang theo dõi câu hiện tại.' : 'Đã tắt Auto AI.');
+      logAuto(active ? 'Bấm START để chạy Auto với AI.' : 'Đã tắt Auto AI.');
       window.dispatchEvent(new Event('aza-auto-ai'));
     }
     box.prepend(mode, note);
-    stopButton.addEventListener('click', () => setMode(false));
-    box.lastElementChild.addEventListener('click', () => setMode(false));
+    stopButton.addEventListener('click', stop);
+    box.lastElementChild.addEventListener('click', () => { stop(); setMode(false); });
     paintMode();
+  }
+
+  function stop() {
+    if (!session) return;
+    autoStop = true;
+    session.controller.abort();
+    blockedHref = location.href;
+    logAuto('Đã dừng Auto AI.');
+  }
+
+  function watch() {
+    if (autoStartOn && !autoRunning && !session && blockedHref !== location.href &&
+        (isPractice() || isScrollPractice())) run();
+  }
+
+  async function run() {
+    if (!enabled() || autoRunning || session || !requireKey()) return;
+    const scroll = isScrollPractice();
+    if (!scroll && !isPractice()) { logAuto('Chưa thấy bài luyện tập hoặc bài cuộn.'); return; }
+    if (!window.__AZA5_AI_UI__?.state.cfg) { logAuto('Đang tải cấu hình AI, hãy bấm START lại.'); return; }
+    blockedHref = location.href;
+    session = {href:location.href, controller:new AbortController(), previous:null};
+    failure = '';
+    autoOn = true;
+    paintMode();
+    renderStats();
+    window.dispatchEvent(new Event('aza-auto-ai'));
+    try {
+      if (scroll) await scrollAuto();
+      else await autoLoop();
+    } catch (e) {
+      logAuto('Auto AI: ' + e.message);
+    } finally {
+      session.controller.abort();
+      session = null;
+      autoOn = autoRunning = false;
+      paintMode();
+      renderStats();
+      window.dispatchEvent(new Event('aza-auto-finished'));
+    }
+  }
+
+  function fail(message) {
+    failure = message;
+    autoStop = true;
+    logAuto('Đã dừng: ' + message);
+    return false;
+  }
+
+  function stepQuestion(prog) {
+    if (!valid() || getProgress()?.cur !== prog.cur) return null;
+    const q = AI.extractCurrentLive(document, window);
+    return q && q.index + 1 === prog.cur && q.q ? q : null;
+  }
+
+  async function resolveStep(prog) {
+    const previous = session.previous;
+    const q = await waitFor(() => {
+      const candidate = stepQuestion(prog);
+      if (!candidate || (previous && previous.el === candidate.el &&
+          previous.signature === AI.questionSignature(candidate))) return null;
+      return candidate;
+    }, SPD.net * 1000, 80);
+    if (!valid()) return false;
+    if (!q) return fail('Câu ' + prog.cur + ' chưa tải xong.');
+    return resolve(q, () => stepQuestion(prog));
+  }
+
+  async function resolveBlock(bl) {
+    const read = () => {
+      if (!valid() || !bl.el.isConnected) return null;
+      const block = AI.findLiveBlocks(document).find(b => b.no === +bl.no &&
+        (bl.el.contains(b.el) || b.el.contains(bl.el)));
+      return block && AI.extractLiveQuestion(block.el, block.no - 1);
+    };
+    const q = read();
+    return q?.q ? resolve(q, read) : fail('Không đọc được câu ' + bl.no);
+  }
+
+  async function resolve(q, read) {
+    const run = session;
+    const signature = AI.questionSignature(q);
+    const ordered = JSON.stringify([q.options,q.statements]);
+    function current() {
+      if (run !== session || !valid()) return false;
+      const live = read();
+      return !!live && live.el === q.el && live.id === q.id && AI.questionSignature(live) === signature &&
+        JSON.stringify([live.options,live.statements]) === ordered;
+    }
+    logAuto('Câu ' + (q.index+1) + ': đang tra ngân hàng / AI…');
+    try {
+      const ok = await window.__AZA5_AI_UI__.resolveAuto(q, current, run.controller.signal);
+      if (!valid()) return false;
+      if (!ok || !current()) return fail('Không xác nhận được lựa chọn câu ' + (q.index+1));
+      run.previous = {el:q.el,signature,id:q.id};
+      return true;
+    } catch (e) {
+      return valid() ? fail(e.message) : false;
+    }
+  }
+
+  function sameStep(prog) {
+    const p = getProgress();
+    return valid() && p && p.cur === prog.cur && p.total === prog.total;
+  }
+
+  async function check(prog) {
+    const button = findBtn(CHECK_RE);
+    if (!sameStep(prog) || !button || button.disabled) return fail('Không thấy nút Kiểm tra.');
+    const expected = prog.cur === prog.total ? SUBMIT_RE : NEXT_RE;
+    const previousAction = findBtn(expected);
+    button.click();
+    const result = await waitFor(() => {
+      if (!sameStep(prog)) return 'changed';
+      const q = stepQuestion(prog);
+      if (q && retryShown(q)) {
+        reconcile([q]);
+        window.dispatchEvent(new Event('aza-auto-wrong'));
+        return 'wrong';
+      }
+      if (findBtn(CHECK_RE) || !q) return null;
+      if (q.id !== session.previous.id || AI.questionSignature(q) !== session.previous.signature) return 'changed';
+      const next = nextBtn();
+      if (next && next !== previousAction && !next.disabled && expected.test(btnText(next))) {
+        session.action = next;
+        return 'ok';
+      }
+      return null;
+    }, SPD.net * 1000, 80);
+    if (!valid()) return null;
+    if (result === 'wrong') return result;
+    if (result !== 'ok') return fail('Chưa xác nhận kết quả câu ' + prog.cur);
+    session.checked = prog;
+    return result;
+  }
+
+  function canAdvance(prog) {
+    return (session.checked === prog && sameStep(prog) && session.action === nextBtn() && NEXT_RE.test(btnText(session.action))) ||
+      fail('Không xác nhận được nút Câu tiếp.');
+  }
+
+  function canSubmit(button) {
+    const prog = session.checked;
+    return !!(prog && prog.cur === prog.total && sameStep(prog) && button && button === session.action &&
+      !button.disabled && SUBMIT_RE.test(btnText(button))) || fail('Chưa xác nhận được câu cuối.');
   }
 
   // V4's legacy importer discards short stems and strips units from short
@@ -176,8 +324,8 @@ const autoAI = (() => {
   }
 
   async function applyAutoAnswer(q, r, isCurrent) {
-    const valid = () => enabled() && q.live && q.el.isConnected && isCurrent();
-    if (!valid() || retryShown(q)) return false;
+    const ready = () => valid() && q.live && q.el.isConnected && isCurrent();
+    if (!ready() || retryShown(q)) return false;
     const plan = targets(q, r);
     if (!plan) return false;
     if (plan.input) {
@@ -185,18 +333,18 @@ const autoAI = (() => {
       if ('value' in input) input.value = plan.value;
       else input.textContent = plan.value;
       input.dispatchEvent(new Event('input', {bubbles:true}));
-      if (!valid()) return false;
+      if (!ready()) return false;
       input.dispatchEvent(new Event('change', {bubbles:true}));
     } else {
       for (const [index,b] of plan.picks.entries()) {
-        if (!valid() || !usable(b) || !plan.confirmed(index)) return false;
+        if (!ready() || !usable(b) || !plan.confirmed(index)) return false;
         b.click();
         if (!plan.chosen(b)) await sleep(90);
         if (!plan.chosen(b)) return false;
       }
     }
     await sleep(25);
-    if (!valid() || !plan.confirmed()) return false;
+    if (!ready() || !plan.confirmed()) return false;
     const pending = r.source === 'ai' ? save(q, r) : r.match?.item.ai === 'pending';
     if (pending) {
       r.ai = 'pending';
@@ -251,5 +399,6 @@ const autoAI = (() => {
     return !!wrong.length;
   }
 
-  return {install, enabled, exact, readTagged, toRaw:taggedRaw, applyAutoAnswer, reconcile};
+  return {install, enabled, running, valid, run, watch, stop, resolveStep, resolveBlock, check,
+    canAdvance, canSubmit, failure:()=>failure, exact, readTagged, toRaw:taggedRaw, applyAutoAnswer, reconcile};
 })();

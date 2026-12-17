@@ -22,7 +22,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.2.1';
+  var VERSION = '5.3.0';
   var PROMPT_VERSION = 'v5-3';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -242,6 +242,12 @@
       keyUrl: 'https://openrouter.ai/keys',
       docs: 'https://openrouter.ai/docs/api-reference/overview'
     },
+    xkiro: {
+      id: 'xkiro', label: 'xKiro', kind: 'openai',
+      baseUrl: 'https://api.xkiro.com/v1',
+      defaultModel: 'openai/gpt-5.6-sol', models: ['openai/gpt-5.6-sol'],
+      requiresKey: true, freeLimit: 0, keyUrl: '', docs: ''
+    },
     gemini: {
       id: 'gemini', label: 'Google Gemini', kind: 'gemini',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
@@ -268,7 +274,7 @@
   };
 
   var DEFAULT_LIMITS = {
-    groq: 1000, openrouter: 50, gemini: 200, openai: 0, custom: 0
+    groq: 1000, openrouter: 50, xkiro: 0, gemini: 200, openai: 0, custom: 0
   };
 
   var DEFAULT_CONFIG = {
@@ -601,10 +607,10 @@
     return b + '/models/' + encodeURIComponent(model) + ':generateContent';
   }
 
-  function assertUsable(cfg, p) {
+  function assertUsable(cfg, p, listing) {
     if (!p.baseUrl) throw new AIError('Chưa nhập Base URL.', { code: 'NO_BASE_URL', provider: p.id });
     if (p.requiresKey && !p.apiKey) throw new AIError('Chưa nhập API Key cho ' + p.label + '.', { code: 'NO_KEY', provider: p.id });
-    if (!p.model) throw new AIError('Chưa nhập Model.', { code: 'NO_MODEL', provider: p.id });
+    if (!listing && !p.model) throw new AIError('Chưa nhập Model.', { code: 'NO_MODEL', provider: p.id });
     if (!/^https?:\/\//i.test(p.baseUrl)) throw new AIError('Base URL phải bắt đầu bằng https:// (hoặc http://localhost khi thử nghiệm).', { code: 'BAD_URL', provider: p.id });
     if (/^http:\/\//i.test(p.baseUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(p.baseUrl)) {
       throw new AIError('Azota chạy HTTPS nên Base URL http:// sẽ bị trình duyệt chặn. Hãy dùng https:// hoặc localhost.', { code: 'MIXED_CONTENT', provider: p.id });
@@ -920,19 +926,19 @@
     });
   }
 
-  function fetchModels(cfg) {
+  async function fetchModels(cfg, signal) {
     cfg = normalizeConfig(cfg);
     var p = resolveProvider(cfg);
-    assertUsable(cfg, p);
+    assertUsable(cfg, p, true);
     var url, headers = {};
     if (p.kind === 'gemini') {
       url = p.baseUrl.replace(/\/+$/, '') + '/models?pageSize=100';
       if (p.apiKey) headers['x-goog-api-key'] = p.apiKey;
     } else {
-      url = p.baseUrl.replace(/\/+$/, '') + '/models';
+      url = p.baseUrl.replace(/\/chat\/completions$/i, '') + '/models';
       if (p.apiKey) headers.Authorization = 'Bearer ' + p.apiKey;
     }
-    return requestWithTimeout(url, { method: 'GET', headers: headers }, 20000, null).then(function (res) {
+    return requestWithTimeout(url, { method: 'GET', headers: headers }, 20000, signal).then(function (res) {
       if (!res.ok) return errorFromResponse(res, cfg).then(function (e) { throw e; });
       return res.json().then(function (data) {
         var list = [];
@@ -944,7 +950,7 @@
             else if (m && (m.id || m.name)) list.push(m.id || m.name);
           });
         }
-        return Array.from(new Set(list)).sort();
+        return Array.from(new Set(list.filter(function (id) { return typeof id === 'string' && id.trim(); }))).sort();
       });
     });
   }
@@ -2777,7 +2783,8 @@
 
   // Bấm Kiểm tra và chờ kết quả: 'ok' | 'wrong' | null (hết thời gian)
   async function doCheck(prog) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
+/* V5 hook */    if (autoAI.running()) return autoAI.check(prog);
+/* end hook */    for (let attempt = 1; attempt <= 2; attempt++) {
       const check = findBtn(CHECK_RE);
       if (check) check.click();
       const r = await waitFor(() => {
@@ -2794,7 +2801,8 @@
   // Bấm sang câu tiếp và chờ số câu đổi (thử lại nếu mạng chậm)
   async function goNext(prog) {
     for (let attempt = 1; attempt <= 3; attempt++) {
-      const nb = nextBtn();
+/* V5 hook */      if (autoAI.running() && !autoAI.canAdvance(prog)) return false;
+/* end hook */      const nb = nextBtn();
       if (nb) nb.click();
       const p = await waitFor(() => { const g = getProgress(); return g && g.cur !== prog.cur ? g : null; }, (SPD.net - 2 + attempt * 4) * 1000);
       if (p) { await sleep(sp(SPD.next)); return true; }
@@ -2809,11 +2817,13 @@
       const p = primaryBtn();
       return (p && SUBMIT_RE.test(btnText(p))) ? p : (findBtn(SUBMIT_RE) || nextBtn());
     }, 15000);
-    if (!sb) return false;
+/* V5 hook */    if (autoAI.running() && !autoAI.canSubmit(sb)) return false;
+/* end hook */    if (!sb) return false;
     logAuto('Bấm "' + btnText(sb) + '"');
     sb.click();
     const cf = await waitFor(() => findInDialog(CONFIRM_RE), 4000);
-    if (cf) { logAuto('Xác nhận "' + btnText(cf) + '"'); cf.click(); await sleep(800); }
+/* V5 hook */    if (autoAI.running() && !autoAI.valid()) return true;
+/* end hook */    if (cf) { logAuto('Xác nhận "' + btnText(cf) + '"'); cf.click(); await sleep(800); }
     return true;
   }
 
@@ -2849,7 +2859,10 @@
       NM.clear(); CMM.clear();
       const S = currentS(prog);
       const sig = hash(S.norm.slice(0, 300));
-      if (prog.cur !== lastCur && sig === lastSig) { if (await bail('nội dung câu ' + prog.cur + ' chưa tải')) continue; break; }
+/* V5 hook */      if (autoAI.running()) {
+        if (!await autoAI.resolveStep(prog)) break;
+      } else {
+/* end hook */      if (prog.cur !== lastCur && sig === lastSig) { if (await bail('nội dung câu ' + prog.cur + ' chưa tải')) continue; break; }
       let ids = decide(rank(S.text));
       if (!ids.length) ids = decideCompact(S.text);
       const m = ids.length ? BK[ids[0]] : null;
@@ -2881,7 +2894,8 @@
         lastErr = `Lỗi: Chưa hỗ trợ loại ${m.type}`; logAuto(lastErr); end = 'perm'; break;
       }
 
-      // Kiểm tra
+/* V5 hook */      }
+/* end hook */      // Kiểm tra
       logAuto(`Câu ${prog.cur}: Kiểm tra`);
       const res = await doCheck(prog);
       if (autoStop) break;
@@ -3068,7 +3082,13 @@
         bl.el.scrollIntoView({ block: 'center' }); await sleep(300);
         NM.clear(); CMM.clear();
         const S = blockNodes(bl.el);
-        const rk = rank(S.text);
+/* V5 hook */        if (autoAI.running()) {
+          if (!await autoAI.resolveBlock(bl)) { failed.push(no + ' · ' + autoAI.failure()); break; }
+          done++;
+          await sleep(sp(SPD.next) / 2);
+          continue;
+        }
+/* end hook */        const rk = rank(S.text);
         let ids = decide(rk);
         if (!ids.length) ids = decideCompact(S.text);
         const m = ids.length ? BK[ids[0]] : null;
@@ -3528,7 +3548,8 @@
     const bStart = btn('▶ START', () => {
       if (autoRunning) return;
       if (!requireKey()) return;
-      if (!bankCount) { logAuto('Lỗi: Bank trống, không thể chạy'); return; }
+/* V5 hook */      if (autoAI.enabled()) return autoAI.run();
+/* end hook */      if (!bankCount) { logAuto('Lỗi: Bank trống, không thể chạy'); return; }
       autoOn = true; store.set('apa_auto', true);
       blockedHref = null; restarts = 0; retryAt = 0;
       logAuto('Bắt đầu...'); renderStats();
@@ -3671,7 +3692,7 @@
   }
 
   function autoWatch() {
-/* V5 hook */    if (autoAI.enabled()) return;
+/* V5 hook */    if (autoAI.enabled()) return autoAI.watch();
 /* end hook */    if (!autoUnlocked) return;   // chưa nhập key: không tự chạy
     if (!autoStartOn || autoRunning || !bankCount) return;
     if (blockedHref === location.href || Date.now() < retryAt) return;
@@ -3731,8 +3752,10 @@
 /* V5 hook */// Installed by build-v5 inside V4's closure, before start() loads the bank.
 const autoAI = (() => {
   const AI = window.AZA_AI;
-  let active = false, lastPick = null;
-  const enabled = () => active && autoUnlocked && !autoRunning;
+  let active = false, lastPick = null, session = null, failure = '', paintMode;
+  const enabled = () => active && autoUnlocked;
+  const running = () => !!session;
+  const valid = () => enabled() && session && !session.controller.signal.aborted && !autoStop && location.href === session.href;
 
   function install(box, startButton, stopButton) {
     const mode = btn('', () => {
@@ -3740,26 +3763,172 @@ const autoAI = (() => {
       if (autoRunning) { logAuto('Bấm STOP để dừng Auto V4 trước.'); return; }
       setMode(!active);
     });
-    const note = h('div', 'aza-note', 'Auto AI chỉ chọn câu đang xem và lưu đáp án AI. Bạn tự chuyển câu và nộp bài.');
+    const note = h('div', 'aza-note', 'Bật AI rồi bấm START. Ưu tiên ngân hàng, thiếu mới gọi AI. Luyện tập: tự kiểm tra, chuyển câu và nộp khi đúng câu cuối. Bài cuộn: bạn tự nộp.');
     const v4Note = box.firstElementChild;
-    function paintMode() {
-      mode.textContent = active ? '🤖 Auto AI – tự chọn: BẬT' : '🤖 Auto AI: Chỉ hiện đáp án';
+    paintMode = function () {
+      mode.textContent = active ? '🤖 Auto AI: BẬT · Ngân hàng + AI' : '🤖 Auto AI: TẮT · Chỉ ngân hàng';
       mode.classList.toggle('go', active);
       mode.setAttribute('aria-pressed', String(active));
-      startButton.disabled = bAutoMode.disabled = v4Note.hidden = active;
-    }
+      startButton.disabled = mode.disabled = running();
+      v4Note.hidden = active;
+    };
     function setMode(next) {
       if (active === next) return;
       active = next;
       blockedHref = location.href;
       paintMode();
-      logAuto(active ? 'Auto AI đang theo dõi câu hiện tại.' : 'Đã tắt Auto AI.');
+      logAuto(active ? 'Bấm START để chạy Auto với AI.' : 'Đã tắt Auto AI.');
       window.dispatchEvent(new Event('aza-auto-ai'));
     }
     box.prepend(mode, note);
-    stopButton.addEventListener('click', () => setMode(false));
-    box.lastElementChild.addEventListener('click', () => setMode(false));
+    stopButton.addEventListener('click', stop);
+    box.lastElementChild.addEventListener('click', () => { stop(); setMode(false); });
     paintMode();
+  }
+
+  function stop() {
+    if (!session) return;
+    autoStop = true;
+    session.controller.abort();
+    blockedHref = location.href;
+    logAuto('Đã dừng Auto AI.');
+  }
+
+  function watch() {
+    if (autoStartOn && !autoRunning && !session && blockedHref !== location.href &&
+        (isPractice() || isScrollPractice())) run();
+  }
+
+  async function run() {
+    if (!enabled() || autoRunning || session || !requireKey()) return;
+    const scroll = isScrollPractice();
+    if (!scroll && !isPractice()) { logAuto('Chưa thấy bài luyện tập hoặc bài cuộn.'); return; }
+    if (!window.__AZA5_AI_UI__?.state.cfg) { logAuto('Đang tải cấu hình AI, hãy bấm START lại.'); return; }
+    blockedHref = location.href;
+    session = {href:location.href, controller:new AbortController(), previous:null};
+    failure = '';
+    autoOn = true;
+    paintMode();
+    renderStats();
+    window.dispatchEvent(new Event('aza-auto-ai'));
+    try {
+      if (scroll) await scrollAuto();
+      else await autoLoop();
+    } catch (e) {
+      logAuto('Auto AI: ' + e.message);
+    } finally {
+      session.controller.abort();
+      session = null;
+      autoOn = autoRunning = false;
+      paintMode();
+      renderStats();
+      window.dispatchEvent(new Event('aza-auto-finished'));
+    }
+  }
+
+  function fail(message) {
+    failure = message;
+    autoStop = true;
+    logAuto('Đã dừng: ' + message);
+    return false;
+  }
+
+  function stepQuestion(prog) {
+    if (!valid() || getProgress()?.cur !== prog.cur) return null;
+    const q = AI.extractCurrentLive(document, window);
+    return q && q.index + 1 === prog.cur && q.q ? q : null;
+  }
+
+  async function resolveStep(prog) {
+    const previous = session.previous;
+    const q = await waitFor(() => {
+      const candidate = stepQuestion(prog);
+      if (!candidate || (previous && previous.el === candidate.el &&
+          previous.signature === AI.questionSignature(candidate))) return null;
+      return candidate;
+    }, SPD.net * 1000, 80);
+    if (!valid()) return false;
+    if (!q) return fail('Câu ' + prog.cur + ' chưa tải xong.');
+    return resolve(q, () => stepQuestion(prog));
+  }
+
+  async function resolveBlock(bl) {
+    const read = () => {
+      if (!valid() || !bl.el.isConnected) return null;
+      const block = AI.findLiveBlocks(document).find(b => b.no === +bl.no &&
+        (bl.el.contains(b.el) || b.el.contains(bl.el)));
+      return block && AI.extractLiveQuestion(block.el, block.no - 1);
+    };
+    const q = read();
+    return q?.q ? resolve(q, read) : fail('Không đọc được câu ' + bl.no);
+  }
+
+  async function resolve(q, read) {
+    const run = session;
+    const signature = AI.questionSignature(q);
+    const ordered = JSON.stringify([q.options,q.statements]);
+    function current() {
+      if (run !== session || !valid()) return false;
+      const live = read();
+      return !!live && live.el === q.el && live.id === q.id && AI.questionSignature(live) === signature &&
+        JSON.stringify([live.options,live.statements]) === ordered;
+    }
+    logAuto('Câu ' + (q.index+1) + ': đang tra ngân hàng / AI…');
+    try {
+      const ok = await window.__AZA5_AI_UI__.resolveAuto(q, current, run.controller.signal);
+      if (!valid()) return false;
+      if (!ok || !current()) return fail('Không xác nhận được lựa chọn câu ' + (q.index+1));
+      run.previous = {el:q.el,signature,id:q.id};
+      return true;
+    } catch (e) {
+      return valid() ? fail(e.message) : false;
+    }
+  }
+
+  function sameStep(prog) {
+    const p = getProgress();
+    return valid() && p && p.cur === prog.cur && p.total === prog.total;
+  }
+
+  async function check(prog) {
+    const button = findBtn(CHECK_RE);
+    if (!sameStep(prog) || !button || button.disabled) return fail('Không thấy nút Kiểm tra.');
+    const expected = prog.cur === prog.total ? SUBMIT_RE : NEXT_RE;
+    const previousAction = findBtn(expected);
+    button.click();
+    const result = await waitFor(() => {
+      if (!sameStep(prog)) return 'changed';
+      const q = stepQuestion(prog);
+      if (q && retryShown(q)) {
+        reconcile([q]);
+        window.dispatchEvent(new Event('aza-auto-wrong'));
+        return 'wrong';
+      }
+      if (findBtn(CHECK_RE) || !q) return null;
+      if (q.id !== session.previous.id || AI.questionSignature(q) !== session.previous.signature) return 'changed';
+      const next = nextBtn();
+      if (next && next !== previousAction && !next.disabled && expected.test(btnText(next))) {
+        session.action = next;
+        return 'ok';
+      }
+      return null;
+    }, SPD.net * 1000, 80);
+    if (!valid()) return null;
+    if (result === 'wrong') return result;
+    if (result !== 'ok') return fail('Chưa xác nhận kết quả câu ' + prog.cur);
+    session.checked = prog;
+    return result;
+  }
+
+  function canAdvance(prog) {
+    return (session.checked === prog && sameStep(prog) && session.action === nextBtn() && NEXT_RE.test(btnText(session.action))) ||
+      fail('Không xác nhận được nút Câu tiếp.');
+  }
+
+  function canSubmit(button) {
+    const prog = session.checked;
+    return !!(prog && prog.cur === prog.total && sameStep(prog) && button && button === session.action &&
+      !button.disabled && SUBMIT_RE.test(btnText(button))) || fail('Chưa xác nhận được câu cuối.');
   }
 
   // V4's legacy importer discards short stems and strips units from short
@@ -3906,8 +4075,8 @@ const autoAI = (() => {
   }
 
   async function applyAutoAnswer(q, r, isCurrent) {
-    const valid = () => enabled() && q.live && q.el.isConnected && isCurrent();
-    if (!valid() || retryShown(q)) return false;
+    const ready = () => valid() && q.live && q.el.isConnected && isCurrent();
+    if (!ready() || retryShown(q)) return false;
     const plan = targets(q, r);
     if (!plan) return false;
     if (plan.input) {
@@ -3915,18 +4084,18 @@ const autoAI = (() => {
       if ('value' in input) input.value = plan.value;
       else input.textContent = plan.value;
       input.dispatchEvent(new Event('input', {bubbles:true}));
-      if (!valid()) return false;
+      if (!ready()) return false;
       input.dispatchEvent(new Event('change', {bubbles:true}));
     } else {
       for (const [index,b] of plan.picks.entries()) {
-        if (!valid() || !usable(b) || !plan.confirmed(index)) return false;
+        if (!ready() || !usable(b) || !plan.confirmed(index)) return false;
         b.click();
         if (!plan.chosen(b)) await sleep(90);
         if (!plan.chosen(b)) return false;
       }
     }
     await sleep(25);
-    if (!valid() || !plan.confirmed()) return false;
+    if (!ready() || !plan.confirmed()) return false;
     const pending = r.source === 'ai' ? save(q, r) : r.match?.item.ai === 'pending';
     if (pending) {
       r.ai = 'pending';
@@ -3981,7 +4150,8 @@ const autoAI = (() => {
     return !!wrong.length;
   }
 
-  return {install, enabled, exact, readTagged, toRaw:taggedRaw, applyAutoAnswer, reconcile};
+  return {install, enabled, running, valid, run, watch, stop, resolveStep, resolveBlock, check,
+    canAdvance, canSubmit, failure:()=>failure, exact, readTagged, toRaw:taggedRaw, applyAutoAnswer, reconcile};
 })();
 
 /* end hook */  start();
@@ -4036,7 +4206,7 @@ const autoAI = (() => {
   var followed = '', followTimer, toastTimer, autoRequest;
   function bridge() { return window.__AZA4__ && window.__AZA4__.autoAI; }
   function selecting() { return !!(bridge() && bridge().enabled()); }
-  function following() { return state.cfg && (state.cfg.autoNext || selecting()); }
+  function following() { return state.cfg && state.cfg.autoNext && !selecting(); }
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -4391,19 +4561,20 @@ const autoAI = (() => {
     var live = qs[0].live;
     els.reviewBody.appendChild(el('div', 'aza-ai-note',
       (live ? 'Chế độ làm bài: ' : 'Chế độ ôn tập: ') + qs.length + ' câu trên trang. Ưu tiên ngân hàng V4.' +
-      (live ? (selecting() ? ' Auto AI đang tự chọn. Bạn tự chuyển câu và nộp bài.' : ' AI chỉ đề xuất, không tự chọn hay nộp bài. Bật tự chọn trong AUTO.') : ' Câu chưa khớp hoặc độ tương đồng thấp mới gọi AI.')));
+      (live ? (selecting() ? ' Auto AI: dùng START/STOP trong AUTO. Luyện tập tự nộp sau câu cuối đúng; bài cuộn tự tay nộp.' : ' AI chỉ đề xuất, không tự chọn hay nộp bài. Bật tự chọn trong AUTO.') : ' Câu chưa khớp hoặc độ tương đồng thấp mới gọi AI.')));
 
     var bCur = btn('🔍 Phân tích câu đang xem', 'primary', function () { analyzeCurrent(); });
     var bAll = btn('⚡ Quét toàn bộ trang (' + qs.length + ' câu)', '', function () { analyzeAllNow(); });
     var bStop = btn('■ Dừng', 'danger', function () {
+      if (bridge()?.running()) bridge().stop();
       cancelAnalysis();
       setProgress('');
       setStatus('Đã dừng phân tích.');
       renderReviewBody();
     });
-    bCur.disabled = state.busy;
-    bAll.disabled = state.busy || !qs.length;
-    bStop.disabled = !state.busy;
+    bCur.disabled = state.busy || !!bridge()?.running();
+    bAll.disabled = bCur.disabled || !qs.length;
+    bStop.disabled = !bCur.disabled;
     els.reviewBody.appendChild(row(bCur, bAll));
     els.reviewBody.appendChild(bStop);
 
@@ -4443,8 +4614,45 @@ const autoAI = (() => {
     state.results.sort(function (a, b) { return (a.index || 0) - (b.index || 0); });
   }
 
+  async function resolveAuto(q, current, signal) {
+    if (!bridge()?.running() || signal.aborted || !current()) return false;
+    state.busy = true;
+    state.current = null;
+    state.results = state.results.filter(function (r) {
+      return r.id === q.id && r.index === q.index && AI.questionSignature(r) === AI.questionSignature(q);
+    });
+    hideToast();
+    setStatus('Auto AI đang tra câu ' + (q.index + 1) + '…');
+    if (state.open) renderReviewBody();
+    var commitCache;
+    try {
+      var r = await AI.analyzeQuestion(q, Object.assign({}, state.cfg, {autoExplainBank:false}), {
+        azaApi: window.__AZA4__, fast:true, signal:signal, deferCache:function (save) { commitCache = save; }
+      });
+      if (!current()) return false;
+      var applied = await bridge().applyAutoAnswer(q, r, current);
+      if (!current()) return false;
+      if (applied && commitCache) commitCache();
+      upsertResult(r);
+      showToast(q, r);
+      setStatus(applied ? 'Đã chọn câu ' + (q.index+1) : 'Không xác nhận được lựa chọn. Auto đã dừng.', !applied);
+      return applied;
+    } catch (e) {
+      if (current()) {
+        setStatus(e.message, true);
+        showToast(q, {warning:e.message});
+        upsertResult({id:q.id, index:q.index, q:q.q, type:q.type, source:'error', error:e.message});
+      }
+      throw e;
+    } finally {
+      state.busy = false;
+      if (state.open) renderReviewBody();
+      updateFooter();
+    }
+  }
+
   function analyzeCurrent(autoKey, explainId) {
-    if (state.busy) return;
+    if (state.busy || bridge()?.running()) return;
     if (!state.cfg) { setStatus('Đang tải cấu hình...', true); return; }
     var qs = autoKey && !state.open ? null : questionsNow();
     if (qs) syncQuestions(qs);
@@ -4470,24 +4678,10 @@ const autoAI = (() => {
       }
       return true;
     }
-    var commitCache;
     AI.analyzeQuestion(q, cfg, {
-      azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId,
-      deferCache: autoKey && selecting() ? function (save) { commitCache = save; } : null
-    }).then(async function (r) {
+      azaApi: window.__AZA4__, signal: request.signal, fast: !!autoKey, explainBank: !!explainId
+    }).then(function (r) {
       if (!stillCurrent()) return;
-      if (autoKey && selecting()) {
-        var applied = await bridge().applyAutoAnswer(q, r, stillCurrent);
-        if (!stillCurrent()) return;
-        if (applied && bridge().reconcile([q])) {
-          state.busy = false;
-          autoRequest = null;
-          setStatus('Đã loại đáp án AI sai.', true);
-          if (state.open) renderReviewBody();
-          return;
-        }
-        if (applied && commitCache) commitCache();
-      }
       autoRequest = null;
       state.busy = false;
       upsertResult(r);
@@ -4613,12 +4807,13 @@ const autoAI = (() => {
     var keyWrap = field('API Key (chỉ lưu trên thiết bị, không gửi lên GitHub)', keyIn);
     keyWrap.appendChild(eye);
     els.settingsBody.appendChild(keyWrap);
-    if (preset.keyUrl) {
+    {
       var keyNote = el('div', 'aza-ai-note');
       keyNote.appendChild(document.createTextNode('Lấy key tại: '));
       var a = document.createElement('a');
       a.href = preset.keyUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
       a.textContent = preset.keyUrl; a.style.color = '#00e5ff';
+      keyNote.hidden = !preset.keyUrl;
       keyNote.appendChild(a);
       els.settingsBody.appendChild(keyNote);
     }
@@ -4637,7 +4832,25 @@ const autoAI = (() => {
     modelIn.value = cfg.model || '';
     var dlId = 'aza-ai-models';
     var dl = document.createElement('datalist'); dl.id = dlId;
-    (preset.models || []).forEach(function (m) { var o = document.createElement('option'); o.value = m; dl.appendChild(o); });
+    var picker = el('select', 'aza-ai-sel');
+    picker.setAttribute('aria-label', 'Chọn model');
+    var modelRequest;
+    function populateModels(list) {
+      clear(dl);
+      clear(picker);
+      picker.add(new Option('Chọn model (' + list.length + ') hoặc nhập tay', ''));
+      list.forEach(function (id) {
+        picker.add(new Option(id,id));
+        dl.appendChild(new Option(id,id));
+      });
+      picker.value = list.includes(modelIn.value) ? modelIn.value : '';
+    }
+    populateModels(preset.models || []);
+    picker.onchange = function () { modelIn.value = picker.value; };
+    modelIn.oninput = function () { picker.value = modelIn.value; };
+    var loadSlot = el('div');
+    els.settingsBody.appendChild(loadSlot);
+    els.settingsBody.appendChild(field('Chọn model', picker));
     modelIn.setAttribute('list', dlId);
     els.settingsBody.appendChild(field('Model (có thể nhập tay)', modelIn));
     els.settingsBody.appendChild(dl);
@@ -4736,28 +4949,34 @@ const autoAI = (() => {
       });
     });
 
-    var bModels = btn('📥 Tải danh sách model từ provider', '', function () {
+    function resetModels() {
+      if (modelRequest) modelRequest.abort();
+      modelRequest = null;
+      bModels.disabled = false;
+      populateModels(AI.getPreset(sel.value).models || []);
+    }
+    keyIn.oninput = baseIn.oninput = resetModels;
+    var bModels = btn('📥 Tải danh sách model theo API Key', '', function () {
       var patch = readForm();
+      var request = modelRequest = new AbortController();
       bModels.disabled = true;
       setStatus('Đang tải danh sách model...');
-      AI.saveConfig(patch).then(function (next) {
-        state.cfg = next;
-        return AI.fetchModels(next);
-      }).then(function (list) {
+      AI.fetchModels(patch, request.signal).then(function (list) {
+        if (request !== modelRequest || !picker.isConnected) return;
         bModels.disabled = false;
         if (!list || !list.length) { setStatus('Provider không trả về model nào.', true); return; }
-        clear(dl);
-        list.forEach(function (m) { var o = document.createElement('option'); o.value = m; dl.appendChild(o); });
-        modelIn.placeholder = list.slice(0, 3).join(' | ');
-        setStatus('Đã tải ' + list.length + ' model. Gõ vào ô Model để chọn.');
+        populateModels(list);
+        setStatus('Đã tải ' + list.length + ' model. Chọn model rồi lưu cấu hình.');
       }).catch(function (e) {
+        if (request !== modelRequest || !picker.isConnected) return;
         bModels.disabled = false;
         setStatus('Không tải được model: ' + e.message, true);
       });
     });
 
+    loadSlot.appendChild(bModels);
     els.settingsBody.appendChild(bSave);
-    els.settingsBody.appendChild(row(bTest, bModels));
+    els.settingsBody.appendChild(bTest);
 
     var bClearKey = btn('Xoá API Key', 'danger', function () {
       AI.saveConfig({ apiKey: '' }).then(function (next) {
@@ -4787,13 +5006,15 @@ const autoAI = (() => {
       var p = AI.getPreset(sel.value) || {};
       baseIn.placeholder = p.baseUrl || 'https://.../v1';
       modelIn.placeholder = p.defaultModel || 'tên model';
-      clear(dl);
-      (p.models || []).forEach(function (m) { var o = document.createElement('option'); o.value = m; dl.appendChild(o); });
-      if (!baseIn.value || Object.keys(AI.PROVIDERS).some(function (k) { return (AI.PROVIDERS[k].baseUrl || '') === baseIn.value; })) baseIn.value = '';
-      if (!modelIn.value || Object.keys(AI.PROVIDERS).some(function (k) { return (AI.PROVIDERS[k].defaultModel || '') === modelIn.value; })) modelIn.value = '';
-      modelIn.setAttribute('list', dlId);
-      var p2 = AI.getPreset(sel.value) || {};
-      limitIn.value = state.cfg.limits[sel.value] !== undefined ? state.cfg.limits[sel.value] : (p2.freeLimit || 0);
+      keyNote.hidden = !p.keyUrl;
+      a.href = a.textContent = p.keyUrl || '';
+      keyIn.placeholder = p.requiresKey ? 'Dán API Key vào đây' : 'Không bắt buộc với endpoint tự nhập';
+      keyIn.type = 'password'; eye.textContent = 'Hiện';
+      keyIn.value = sel.value === cfg.provider ? cfg.apiKey : '';
+      baseIn.value = sel.value === cfg.provider ? cfg.baseUrl : '';
+      modelIn.value = sel.value === cfg.provider ? cfg.model : '';
+      resetModels();
+      limitIn.value = state.cfg.limits[sel.value] !== undefined ? state.cfg.limits[sel.value] : (p.freeLimit || 0);
     };
   }
 
@@ -4960,6 +5181,15 @@ const autoAI = (() => {
     setInterval(syncSplash, 1000);
 
     var refreshTimer, scrollTimer;
+    window.addEventListener('aza-auto-finished', function () {
+      if (state.open) renderReviewBody();
+    });
+    window.addEventListener('aza-auto-wrong', function () {
+      hideToast();
+      state.results = [];
+      setStatus('Azota báo sai. Auto đã dừng.', true);
+      if (state.open) renderReviewBody();
+    });
     window.addEventListener('aza-auto-ai', function () {
       cancelAnalysis();
       followQuestion(null, true);
@@ -4969,6 +5199,7 @@ const autoAI = (() => {
       }
     });
     function refresh() {
+      if (bridge()?.running()) return;
       var live = currentLive();
       if (bridge() && (live || AI.isReviewPage(location, document))) {
         if (bridge().reconcile(live ? [live] : questionsNow())) {
@@ -5006,6 +5237,7 @@ const autoAI = (() => {
       attributes: true, attributeFilter: ['hidden', 'aria-busy', 'aria-hidden', 'src', 'data-sticky-question-id'] });
 
     window.__AZA5_AI_UI__ = {
+      resolveAuto: resolveAuto,
       toggle: toggle,
       open: function () { setOpen(true); },
       close: function () { setOpen(false); },

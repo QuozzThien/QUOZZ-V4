@@ -44,7 +44,26 @@ function before(anchor, code) {
   integrated = integrated.slice(0, at) + '/* V5 hook */' + code + '/* end hook */' + integrated.slice(at);
 }
 before("    addPage('auto',", '    autoAI.install(ctlBox, bStart, bStop);\n');
-before('    if (!autoUnlocked) return;', '    if (autoAI.enabled()) return;\n');
+before('      if (!bankCount) { logAuto(', '      if (autoAI.enabled()) return autoAI.run();\n');
+before('    if (!autoUnlocked) return;', '    if (autoAI.enabled()) return autoAI.watch();\n');
+// Reuse V4's loop, progress, stop and completion paths. The AI resolver owns
+// only selection and the explicit grading controls during an opted-in run.
+before('      if (prog.cur !== lastCur', `      if (autoAI.running()) {
+        if (!await autoAI.resolveStep(prog)) break;
+      } else {
+`);
+before('      // Kiểm tra\n', '      }\n');
+before('    for (let attempt = 1; attempt <= 2; attempt++) {\n      const check', '    if (autoAI.running()) return autoAI.check(prog);\n');
+before('      const nb = nextBtn();', '      if (autoAI.running() && !autoAI.canAdvance(prog)) return false;\n');
+before('    if (!sb) return false;', '    if (autoAI.running() && !autoAI.canSubmit(sb)) return false;\n');
+before('    if (cf) { logAuto(', '    if (autoAI.running() && !autoAI.valid()) return true;\n');
+before('        const rk = rank(S.text);', `        if (autoAI.running()) {
+          if (!await autoAI.resolveBlock(bl)) { failed.push(no + ' · ' + autoAI.failure()); break; }
+          done++;
+          await sleep(sp(SPD.next) / 2);
+          continue;
+        }
+`);
 before('parseAny, loadBank, filterNew, exportBank, rank, decide, getBK:', 'autoAI, ');
 before('      if (alnum(r.q) < 12)', '      if (autoAI.readTagged(r, out)) continue;\n');
 before("it.type === 'sa' ? { type: 'sa', q: it.q, answers:", 'it.ai ? autoAI.toRaw(it) : ');
