@@ -1,7 +1,7 @@
-# Azota Assistant V5.3.2 — Auto V4 + AI
+# Azota Assistant V5.3.3 — Auto V4 + AI
 
 V5 là bản mở rộng của **Azota Assistant v4.9** trên nhánh `v5-ai`.
-V5.3.2 khôi phục tự tra và thông báo nổi sau khi STOP, tăng tốc quét câu, chặn đáp án ngân hàng sai do khác số, gỡ toàn bộ phần thương hiệu và thêm nút **Tắt tool**. Tệp nguồn V4 gốc được giữ nguyên.
+V5.3.3 rút ngắn thời gian kiểm tra kết nối bằng cách tắt suy luận và giới hạn chờ 15 giây, đồng thời chặn dùng lại đáp án ngân hàng khi đổi toán tử. Các bản V5.3.2 đã khôi phục tự tra sau STOP, tăng tốc quét câu, gỡ thương hiệu và thêm nút **Tắt tool**. Tệp nguồn V4 gốc được giữ nguyên.
 
 > Nhánh `main` vẫn là V4 gốc. Bản V5 nằm ở nhánh `v5-ai` của repo `QuozzThien/QUOZZ-V4`.
 
@@ -10,7 +10,7 @@ V5.3.2 khôi phục tự tra và thông báo nổi sau khi STOP, tăng tốc qu�
 Nội dung bookmarklet nằm trong [`bookmarklet-v5.txt`](./bookmarklet-v5.txt) (một dòng, bắt đầu bằng `javascript:`):
 
 ```text
-javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.3.2/azota-assistant-v5.js';document.head.appendChild(s)})();
+javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();return}var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/QuozzThien/QUOZZ-V4@v5.3.3/azota-assistant-v5.js';document.head.appendChild(s)})();
 ```
 
 ### PC (Chrome / Edge / Cốc Cốc / Firefox)
@@ -31,7 +31,7 @@ javascript:(function(){if(window.__AZA5_AI_UI__){window.__AZA5_AI_UI__.toggle();
 3. Mở trang làm bài hoặc ôn tập Azota → chọn bookmark vừa tạo. Trên Chrome di động, thử gõ tên bookmark vào thanh địa chỉ rồi chọn dấu trang trong gợi ý.
 4. Một số trình duyệt mobile chặn bookmarklet `javascript:` (nhất là khi dán vào thanh địa chỉ). Khi đó hãy dùng Chrome/Edge trên PC, hoặc trình duyệt hỗ trợ bookmarklet (Kiwi Browser, Firefox mobile bản hỗ trợ add-on…), hoặc cài Tampermonkey/Violentmonkey rồi thêm script trỏ tới CDN ở trên.
 
-> **Nâng cấp lên V5.3.2:** thay URL dấu trang bằng dòng trên, tải lại Azota rồi bấm dấu trang. Bản cũ ghim tag nên không tự cập nhật.
+> **Nâng cấp lên V5.3.3:** thay URL dấu trang bằng dòng trên, tải lại Azota rồi bấm dấu trang. Bản cũ ghim tag nên không tự cập nhật.
 
 **Tắt nhanh:** bấm **Tắt tool** trong đầu bảng AI hoặc phím **Esc** để đóng cả bảng AI lẫn menu V4, hủy yêu cầu đang chờ. Không cần tải lại trang; bấm bookmarklet để mở lại.
 

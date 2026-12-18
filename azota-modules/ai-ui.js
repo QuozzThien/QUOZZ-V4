@@ -782,7 +782,9 @@
       bTest.disabled = true;
       AI.saveConfig(patch).then(function (next) {
         state.cfg = next;
-        renderAll();
+        // Avoid re-rendering here: it can start a background lookup and make
+        // the connection test wait behind a second request.
+        updateFooter();
         return AI.testConnection(next);
       }).then(function (r) {
         bTest.disabled = false;

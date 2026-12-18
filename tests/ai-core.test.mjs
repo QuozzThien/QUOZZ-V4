@@ -418,6 +418,23 @@ test('chat: aborted signal rejects without calling fetch', async () => {
   assert.equal(env.fetch.calls.length, 0);
 });
 
+test('speed: connection test disables reasoning and uses a short timeout', async () => {
+  const env = freshEnv({fetch:scriptedFetch([openAIResponse('pong')])});
+  await ai.testConnection({provider:'openrouter',apiKey:'fixture',model:'free-model',timeoutMs:60000});
+  const body = JSON.parse(env.fetch.calls[0].body);
+  assert.equal(body.reasoning.enabled, false);
+  assert.equal(body.max_tokens, 16);
+});
+
+test('accuracy: a changed arithmetic operator must not reuse the bank answer', async () => {
+  const env = domEnv();
+  env.fetch = scriptedFetch([openAIResponse('{"answer":"B"}')]);
+  const q = ai.extractQuestions(liveDom(LIVE_HTML).window.document)[0];
+  const api = bankApi([{type:'mc',q:'Tính giá trị của biểu thức 2 × 2 bằng bao nhiêu?',opts:['3','4'],a:[0]}],0.99);
+  assert.equal((await ai.analyzeQuestion(q,{provider:'groq',apiKey:'k',model:'m',maxRetries:0},{azaApi:api})).source,'ai');
+  assert.equal(env.fetch.calls.length,1);
+});
+
 test('testConnection returns latency + model; fetchModels lists models', async () => {
   const env = freshEnv();
   env.fetch = scriptedFetch([openAIResponse('pong', { model: 'llama-3.3-70b-versatile' })]);

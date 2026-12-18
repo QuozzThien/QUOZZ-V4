@@ -22,7 +22,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
   'use strict';
 
-  var VERSION = '5.3.2';
+  var VERSION = '5.3.3';
   var PROMPT_VERSION = 'v5-3';
   var CONFIG_KEY = 'aza_ai_cfg_v2';
   var DEVICE_KEY = 'aza_ai_dev_v2';
@@ -921,7 +921,8 @@
     return chat(cfg, [
       { role: 'system', content: 'Bạn là trợ lý kiểm tra kết nối. Trả lời cực ngắn.' },
       { role: 'user', content: 'ping' }
-    ], { maxTokens: 16, temperature: 0, maxRetries: 0 }).then(function (r) {
+    ], { maxTokens: 16, temperature: 0, maxRetries: 0, quickAnswer: true,
+      timeoutMs: Math.min(cfg.timeoutMs, 15000) }).then(function (r) {
       return {
         ok: true,
         latency: env.now() - started,
@@ -1325,7 +1326,8 @@
     // answer, even when the wording is otherwise identical.
     var numbers = function (s) { return (String(s).match(/\d+/g) || []).sort().join(','); };
     var arithmetic = function (s) {
-      return /\d+\s*[+\-*/x×]\s*\d+/.test(s) ? numbers(s) : '';
+      var ops = String(s).match(/\d+\s*([+\-*/x×])\s*\d+/g) || [];
+      return ops.length ? ops.map(function (op) { return op.replace(/\s+/g, ''); }).sort().join(',') : '';
     };
     if (arithmetic(q.q) && arithmetic(item.q) && arithmetic(q.q) !== arithmetic(item.q))
       return { found:false, reason:'numbers', score:score, similarity:similarity, item:item };
@@ -5024,7 +5026,9 @@ const autoAI = (() => {
       bTest.disabled = true;
       AI.saveConfig(patch).then(function (next) {
         state.cfg = next;
-        renderAll();
+        // Avoid re-rendering here: it can start a background lookup and make
+        // the connection test wait behind a second request.
+        updateFooter();
         return AI.testConnection(next);
       }).then(function (r) {
         bTest.disabled = false;
